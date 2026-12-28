@@ -6,7 +6,7 @@ with the game's own fonts and icons.
 
 ![AnubisVI Pharaoh edition menu branding](menu/assets/header.png)
 
-- **Supported:** `PPSA01547` and `PPSA38500`, game versions `01.002.001` and `01.003.001`.
+- **Supported:** `PPSA01547` and `PPSA38500`, game versions `01.002.001` and `01.003.001`.FW 1.00 to 14.42
 - **License:** MIT, see `LICENSE`.
 
 > For your own console and game, in single player only. Back up your story save first: some options, such as cash and
