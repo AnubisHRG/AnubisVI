@@ -32,7 +32,7 @@ with the game's own fonts and icons.
 Long lists such as vehicles and weapons show a picture of what you are about to choose.
 
 ## Controls
-
+Remote Control the menu: a phone, PC or browser on your network can show the whole menu and use it. It's off by default: Settings Menu > Allow external apps. While it's on, everyone on your network can use it. (PS_ip:8114)
 | Button | What it does |
 |---|---|
 | R3 + D-pad Right | Open or close the menu |
