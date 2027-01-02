@@ -5,6 +5,8 @@ using ol::textKeyOf;
 
 namespace {
 
+/* The names here are the same in every language. */
+
 struct LookRange {
     uint64_t model;
     int32_t first; /* in the list of all looks */
@@ -6768,6 +6770,25 @@ constexpr LookRange ranges[] = {
 };
 // NOLINTEND(modernize-use-designated-initializers)
 
+bool startsWith(const char *text, const char *start) {
+    while (*start != '\0' && *text == *start) {
+        text++;
+        start++;
+    }
+    return *start == '\0';
+}
+
+/* What follows the vehicle in "Emerus - Clean", or null. */
+const char *detailIn(const char *name) {
+    constexpr const char *separator = " - ";
+    for (; *name != '\0'; name++) {
+        if (startsWith(name, separator)) {
+            return name + 3;
+        }
+    }
+    return nullptr;
+}
+
 } // namespace
 
 ol::List<const VehicleLook> looksOf(uint64_t model) {
@@ -6777,4 +6798,28 @@ ol::List<const VehicleLook> looksOf(uint64_t model) {
         }
     }
     return {};
+}
+
+uint64_t modelOf(const VehicleLook &look) {
+    const auto place = &look - looks;
+    for (const LookRange &range : ranges) {
+        if (place >= range.first && place < range.first + range.count) {
+            return range.model;
+        }
+    }
+    return 0;
+}
+
+ol::VehicleVariant cleanLookOf(ol::VehicleModel model) {
+    ol::VehicleVariant plain;
+    ol::VehicleVariant clean;
+    for (const VehicleLook &look : looksOf(static_cast<uint64_t>(model))) {
+        const char *const detail = detailIn(look.name);
+        if (!detail && look.variant.detail == whole) {
+            plain = look.variant;
+        } else if (detail && look.variant.detail == 0 && startsWith(detail, "Clean")) {
+            clean = look.variant; /* a taxi comes before the usual one */
+        }
+    }
+    return clean.variant != 0 ? clean : plain;
 }

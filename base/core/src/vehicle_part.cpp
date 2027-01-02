@@ -1,9 +1,11 @@
 #include "ol/vehicle_part.hpp"
 
 #include "core/asset_table.hpp"
+#include "core/item_picture.hpp"
 #include "core/item_text.hpp"
 #include "core/objects.hpp"
 #include "core/part_names.hpp"
+#include "core/swatch.hpp"
 #include "ol/game_text.hpp"
 #include "ol/memory.hpp"
 #include "ol/vehicle.hpp"
@@ -16,10 +18,14 @@ struct PartData {
     uint8_t unknown1[0xc];
     PartSlot slot;
     uint32_t item;
-    uint8_t unknown2[0x2c];
+    uint8_t unknown2[0x1c];
+    uint32_t changeCount;
+    uint32_t unknown3;
+    uintptr_t changes; /* ids of what it does to a vehicle */
     uint64_t kinds;
 };
 
+static_assert(offsetof(PartData, changeCount) == 0x30, "the data of parts must match the game");
 static_assert(offsetof(PartData, kinds) == 0x40, "the data of parts must match the game");
 
 /* A ready-made look of a vehicle. The model comes after what all assets have. */
@@ -64,6 +70,12 @@ VehiclePart read(uintptr_t address) {
     }
     const auto data = memory::read<PartData>(asset.data);
     return {.id = asset.id, .slot = data.slot, .item = data.item, .kinds = data.kinds};
+}
+
+uint32_t glassColorOf(const VehiclePart &part) {
+    const uintptr_t asset = AssetTable(addresses::vehicleParts).find(part.id);
+    const uintptr_t data = asset ? memory::readPointer(asset + offsetof(Asset, data)) : 0;
+    return data ? lightTintOf(data + offsetof(PartData, changeCount), data + offsetof(PartData, changes)) : noColor;
 }
 
 /* The assets of the parts that a vehicle wears. */
@@ -126,6 +138,34 @@ const char *nameOf(const VehiclePart &part) {
     return name ? name : englishPartName(key);
 }
 
+uint32_t colorOf(const VehiclePart &part) {
+    switch (part.slot) {
+    case PartSlot::Respray:
+    case PartSlot::BodyTrim:
+    case PartSlot::MirrorFinish:
+    case PartSlot::ExhaustFinish:
+    case PartSlot::RimColour:
+    case PartSlot::CaliperColour:
+    case PartSlot::Headlights:
+    case PartSlot::FrontNeonColour:
+    case PartSlot::SideNeonColour:
+    case PartSlot::RearNeonColour:
+        return swatchOf(part.item);
+    case PartSlot::WindowTint:
+    case PartSlot::WindowShade:
+        return swatchOf(part.item, Surface::Glass);
+    case PartSlot::HeadlightTint:
+    case PartSlot::TailLightTint:
+        return glassColorOf(part);
+    default:
+        return noColor;
+    }
+}
+
+Texture pictureOf(const VehiclePart &part) {
+    return itemPicture(part.item);
+}
+
 VehiclePart Vehicle::partIn(PartSlot slot) const {
     const GameList<uintptr_t> worn = wornBy(*this);
     for (uint32_t i = 0; i < worn.size(); i++) {
@@ -144,7 +184,6 @@ List<VehiclePart> Vehicle::parts(List<VehiclePart> room) const {
 
 List<VehiclePart> Vehicle::fittingParts(List<VehiclePart> room) const {
     PartWriter parts(room);
-    addWornBy(*this, parts);
 
     /* The game does not say which parts fit a model, but it has many ready-made looks for each. */
     const AssetTable variants(addresses::vehicleVariants);
@@ -153,6 +192,14 @@ List<VehiclePart> Vehicle::fittingParts(List<VehiclePart> room) const {
         const uintptr_t variant = variants.at(i);
         if (memory::read<uint64_t>(variant + variantModel) == ownModel) {
             addPartsOf(variant, parts);
+        }
+    }
+
+    /* Last, so that the order stays the same whatever it wears. */
+    const GameList<uintptr_t> worn = wornBy(*this);
+    for (uint32_t i = 0; i < worn.size(); i++) {
+        if (const VehiclePart part = read(worn.at(i)); !parts.has(part.id)) {
+            parts.add(part);
         }
     }
     return parts.written();

@@ -10,13 +10,14 @@
  *         {"run_speed", runSpeed, runSpeedRange},
  *         {"weather", weather, weatherNames, 0},
  *         {"paint", paintColor},
+ *         {"lamp", lampColor, 0xFFD080},
  *         {"favourites", favourites},
  *         {"name", name},
  *     };
  *
  * They get their initial value, then the saved one, before the feature's `init` runs. A saved value
- * out of range is brought back into it. Changes are saved when the menu closes, and within some
- * seconds when a feature makes them while it is closed.
+ * out of range is brought back into it. What the player changes in the menu is saved about a
+ * second later, and what a feature changes while the menu is closed within some seconds.
  *
  * All features share one file, so keys must be unique.
  */
@@ -24,6 +25,13 @@
 namespace ol {
 
 class TextWriter;
+
+/* How a choice is saved whose names are not always the same ones, so that its number would not do. `read` changes
+ * nothing when the text is not a value. */
+struct ChoiceText {
+    void (*write)(TextWriter &out, int32_t index);
+    void (*read)(const char *text, size_t length, int32_t &index);
+};
 
 class Setting {
   public:
@@ -39,8 +47,13 @@ class Setting {
     constexpr Setting(const char *key, int32_t &index, Names names, int32_t initial)
         : key_(key), kind_(Kind::Choice), initial_(initial), choice_{.index = &index, .names = names} {}
 
-    /* A color, which is noColor at first. */
-    constexpr Setting(const char *key, uint32_t &color) : key_(key), kind_(Kind::Color), color_(&color) {}
+    /* A choice that is the first one at first. */
+    constexpr Setting(const char *key, int32_t &index, const ChoiceText &text)
+        : key_(key), kind_(Kind::NamedChoice), named_{.index = &index, .text = &text} {}
+
+    /* A color. Only one that is noColor at first can be that later on. */
+    constexpr Setting(const char *key, uint32_t &color, uint32_t initial = noColor)
+        : key_(key), kind_(Kind::Color), initial_(static_cast<int32_t>(initial)), color_(&color) {}
 
     /* An array of ids or other numbers, all 0 at first. The zeros at its end are not written to the file. */
     constexpr Setting(const char *key, List<uint32_t> numbers)
@@ -59,6 +72,8 @@ class Setting {
     /* Whether it is a toggle that is on until the user changes it. */
     [[nodiscard]] constexpr bool isOnAtFirst() const { return kind_ == Kind::Toggle && initial_ != 0; }
 
+    [[nodiscard]] constexpr bool canBeNoColor() const { return kind_ == Kind::Color && initialColor() == noColor; }
+
     /* Whether it keeps this variable. */
     [[nodiscard]] bool isFor(const void *value) const;
 
@@ -72,11 +87,13 @@ class Setting {
     void read(const char *text, size_t length) const;
 
   private:
-    enum class Kind : uint8_t { Toggle, Number, Decimal, Choice, Color, Numbers, Text };
+    [[nodiscard]] constexpr uint32_t initialColor() const { return static_cast<uint32_t>(initial_); }
+
+    enum class Kind : uint8_t { Toggle, Number, Decimal, Choice, NamedChoice, Color, Numbers, Text };
 
     const char *key_;
     Kind kind_;
-    int32_t initial_ = 0; /* of a toggle or choice; the others have it in their range */
+    int32_t initial_ = 0; /* of a toggle, choice or color; the others have it in their range */
     union {
         bool *toggle_ = nullptr;
         struct {
@@ -91,6 +108,10 @@ class Setting {
             int32_t *index;
             Names names;
         } choice_;
+        struct {
+            int32_t *index;
+            const ChoiceText *text;
+        } named_;
         uint32_t *color_;
         struct {
             uint32_t *first;

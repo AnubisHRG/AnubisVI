@@ -22,12 +22,24 @@ struct Feature {
     /* These two run on the game's render thread, where gfx.hpp works and natives cannot be called. */
     void (*render)() = nullptr;  /* each time the game draws its HUD */
     void (*hudGone)() = nullptr; /* the HUD went, with every object that was opened or made in it */
+
+    /* For when another build of the menu takes the place of this one while the game runs. */
+
+    /* Gives the game back as it was. It is called again in each frame until it returns true, for what takes a while.
+     * `frame` goes on, also for about a second afterwards, so it is enough to switch off what `frame` undoes by itself.
+     * Without this, the feature's saved switches that are off at first are switched off. */
+    bool (*stop)() = nullptr;
+
+    /* On the render thread, some time after `stop`: to take out of the HUD, and release, what was put in it. */
+    void (*leaveHud)() = nullptr;
 };
 
 /* What the menu is made of. */
 struct MenuDefinition {
     const Page &firstPage;
     List<const Feature *const> features;
+
+    void (*prepare)() = nullptr; /* once, before anything looks at the pages: for pages that are put together first */
 };
 
 /* Provided by menu/main.cpp. */

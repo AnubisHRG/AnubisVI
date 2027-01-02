@@ -1,5 +1,11 @@
 #include "common/fixed_list.hpp"
+#include "common/lowest_is.hpp"
+#include "mods/mods.hpp"
+#include "self/face_editor.hpp"
+#include "self/wardrobe.hpp"
 #include "settings/settings.hpp"
+
+#include "tree/tree.hpp"
 
 using namespace ol;
 
@@ -31,7 +37,7 @@ bool isMod(const bool &toggle) {
 
 /* Whether the first choice is to leave the game as it is. */
 bool canBeOff(const Item::ChoiceValue &choice) {
-    constexpr const char *offNames[] = {"Off", "Normal", "Game"};
+    constexpr const char *offNames[] = {"Off", "Normal", "Game", "Game's own", "Natural", "Auto"};
     const char *const first = choice.names[0];
     // NOLINTNEXTLINE(readability-use-anyofallof): there is no standard library here
     for (const char *name : offNames) {
@@ -42,16 +48,19 @@ bool canBeOff(const Item::ChoiceValue &choice) {
     return false;
 }
 
-/* Whether 0 switches it off, which its label tells. */
-bool canBeZero(const Item &item) {
-    constexpr const char *note = "0 = off)";
-    // NOLINTNEXTLINE(readability-use-anyofallof): there is no standard library here
-    for (const char *rest = item.label(); *rest != '\0'; rest++) {
-        if (sameText(rest, note)) {
-            return true;
-        }
-    }
-    return false;
+/* Whether the number it has at first leaves the game as it is. */
+bool isNormalAtFirst(const Item &item) {
+    return item.shownText() == TextFunction(firstIs<"Normal">) || item.shownText() == TextFunction(percentOfNormal);
+}
+
+/* Whether one of its numbers leaves the game as it is. */
+bool canBeOff(const Item &item) {
+    return item.shownText() == TextFunction(lowestIs<"Off">) || isNormalAtFirst(item);
+}
+
+/* The value that switches it off. */
+int32_t offValueOf(const Item &item) {
+    return isNormalAtFirst(item) ? item.number().range->initial : 0;
 }
 
 /* A value that is not off at first is about how something works too, until the user changes it. */
@@ -74,10 +83,15 @@ bool isActive(const Item &item) {
     case ItemKind::Choice:
         return *item.choice().index != 0 && canBeOff(item.choice()) && !isNormal(item.choice().index);
     case ItemKind::Number:
-        return *item.number().value != 0 && canBeZero(item) && !isNormal(item.number().value);
+        return *item.number().value != offValueOf(item) && canBeOff(item) && !isNormal(item.number().value);
     default:
         return false;
     }
+}
+
+/* Not the settings of the menu or those of mods for the PC, nor quick access, whose rows are copies of others. */
+bool canHaveMods(const Page &page) {
+    return &page != &settingsTree && &page != &modsPage && &page != &quickAccessPage;
 }
 
 /* Calls the function with each row and its page: first those of this page, then those of the pages below it. */
@@ -89,11 +103,26 @@ template <typename Function> void eachRow(const Page &page, int32_t level, Funct
         }
     }
     for (const Item &item : page.items) {
-        const bool isPage = item.kind() == ItemKind::Submenu;
-        if (isPage && &item.page() != &settingsPage && level < mostLevels) { /* those are no mods */
+        if (item.kind() == ItemKind::Submenu && canHaveMods(item.page()) && level < mostLevels) {
             eachRow(item.page(), level + 1, function);
         }
     }
+}
+
+/* A changed face is no mod to list among the active ones, but it changes the game, and comes back each time the menu
+ * loads. Only the rows that are saved: the skin tone is a piece of clothing. */
+bool isChangedFace(const Page &page, const Item &item) {
+    if (&page != &faceEditorPage || item.kind() != ItemKind::Number || *item.number().value == 0) {
+        return false;
+    }
+    for (const Feature *feature : menuDefinition.features) {
+        for (const Setting &setting : feature->settings) {
+            if (setting.isFor(item.number().value)) {
+                return !setting.isNormal();
+            }
+        }
+    }
+    return false;
 }
 
 template <typename Function> void eachActive(Function function) {
@@ -141,74 +170,34 @@ void *variableOf(const Item &item) {
 struct SwitchedOff {
     void *variable = nullptr;
     int32_t before = 0;
+    int32_t off = 0;
     bool isToggle = false;
 };
 
 FixedList<SwitchedOff, 200> switchedOff;
 
-/* --- The page -------------------------------------------------------------------------------- */
-
-constexpr int32_t mostRows = 100;
-FixedList<Item, mostRows> rows;
-
-/* Some rows are on several pages. */
-bool isListed(const Item &item) {
-    // NOLINTNEXTLINE(readability-use-anyofallof): there is no standard library here
-    for (const Item &row : rows) {
-        if (row.kind() != ItemKind::Section && variableOf(row) == variableOf(item)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-void openActive(const Page & /*page*/) {
-    constexpr int32_t mostAtOnce = 3; /* a heading, a row, and the note at the end */
-    const Page *last = nullptr;
-    bool areAll = true;
-    rows.clear();
-    eachActive([&](const Page &page, const Item &item) {
-        if (isListed(item)) {
-            return;
-        }
-        if (rows.size() + mostAtOnce > mostRows) {
-            areAll = false;
-            return;
-        }
-        if (&page != last) {
-            rows.add(Section(page.title));
-            last = &page;
-        }
-        rows.add(item);
-    });
-    if (rows.isEmpty()) {
-        rows.add(Info("No mod is on", nullptr));
-    }
-    if (!areAll) {
-        rows.add(Info("There are more: switch some off first", nullptr));
-    }
-    activeModsPage.items = rows;
-}
-
-} // namespace
-
-void switchAllOff() {
-    bool isFirst = true;
-    const auto remember = [&isFirst](const SwitchedOff &one) {
-        if (isFirst) { /* when all is off already, the last time can still be undone */
-            switchedOff.clear();
-        }
-        isFirst = false;
-        switchedOff.add(one);
-    };
+/* Tells the function what each one was before. */
+template <typename Remember> void switchOff(Remember remember) {
     eachActive([&](const Page & /*page*/, const Item &item) {
         remember({
             .variable = variableOf(item),
             .before = valueOf(item),
+            .off = offValueOf(item),
             .isToggle = item.kind() == ItemKind::Toggle,
         });
-        change(item, 0);
+        change(item, offValueOf(item));
     });
+    eachRow(menuDefinition.firstPage, 1, [&](const Page &page, const Item &item) {
+        if (isChangedFace(page, item)) {
+            remember({.variable = variableOf(item), .before = valueOf(item), .isToggle = false});
+            change(item, 0);
+        }
+    });
+    /* A tie from a saved outfit is on no page yet. */
+    if (int32_t *const tie = lentTie(); tie && *tie != 0) {
+        remember({.variable = tie, .before = *tie, .isToggle = false});
+        *tie = 0;
+    }
     /* Those on pages that were never opened. */
     eachSavedToggle([&](const Setting &setting) {
         if (*setting.toggle() && !setting.isOnAtFirst()) {
@@ -216,12 +205,35 @@ void switchAllOff() {
             *setting.toggle() = false;
         }
     });
+}
+
+bool isStopped; /* for the next build of the menu */
+
+bool stop() {
+    if (!isStopped) {
+        switchOff([](const SwitchedOff & /*one*/) {});
+    }
+    isStopped = true;
+    return true;
+}
+
+} // namespace
+
+void switchAllOff() {
+    bool isFirst = true;
+    switchOff([&isFirst](const SwitchedOff &one) {
+        if (isFirst) { /* when all is off already, the last time can still be undone */
+            switchedOff.clear();
+        }
+        isFirst = false;
+        switchedOff.add(one);
+    });
     showHelp("All mods are off.");
 }
 
 void undoAllOff() {
     if (switchedOff.isEmpty()) {
-        showHelp("There is nothing to undo.");
+        showProblem("There is nothing to undo.");
         return;
     }
     /* What the user changed since stays as it is. */
@@ -230,7 +242,7 @@ void undoAllOff() {
         for (SwitchedOff &one : switchedOff) {
             if (variable && one.variable == variable) {
                 one.variable = nullptr; /* it may be on another page too */
-                if (valueOf(item) == 0) {
+                if (valueOf(item) == one.off) {
                     change(item, one.before);
                 }
             }
@@ -240,7 +252,7 @@ void undoAllOff() {
     for (const SwitchedOff &one : switchedOff) {
         if (one.variable && one.isToggle) {
             *static_cast<bool *>(one.variable) = true;
-        } else if (auto *const value = static_cast<int32_t *>(one.variable); value && *value == 0) {
+        } else if (auto *const value = static_cast<int32_t *>(one.variable); value && *value == one.off) {
             *value = one.before;
         }
     }
@@ -248,4 +260,11 @@ void undoAllOff() {
     showHelp("Your mods are on again.");
 }
 
-Page activeModsPage = {.title = "Active mods", .opened = openActive};
+const Feature allOffFeature = {
+    .init =
+        [] {
+            isStopped = false;
+            showActiveRows([](AddActiveRow add) { eachActive(add); });
+        },
+    .stop = stop,
+};

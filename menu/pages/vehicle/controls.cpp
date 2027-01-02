@@ -11,7 +11,7 @@ int32_t door; /* 0 for all, or its number */
 int32_t doorAction;
 bool locked;
 int32_t windowAction;
-int32_t lights; /* as the game wants it */
+int32_t lights; /* index into lightNames */
 int32_t indicators;
 bool engineOn;
 bool alarm;
@@ -58,7 +58,9 @@ void useWindows() {
 
 /* --- Lights ---------------------------------------------------------------------------------- */
 
-constexpr const char *lightNames[] = {"Auto", "Off", "On", nullptr};
+constexpr const char *lightNames[] = {"Auto", "Off", "On", "Full beam", nullptr};
+constexpr int32_t lightsOn = 2;
+constexpr int32_t fullBeam = 3;
 
 namespace indicator {
 
@@ -83,10 +85,6 @@ void applyIndicators(const Entity &vehicle, bool on) {
 
 int32_t neon; /* in neonNames */
 
-void showNeon(const Page & /*page*/) {
-    neon = devices::neonOf(Player::current().lastVehicle());
-}
-
 /* --- What stays on --------------------------------------------------------------------------- */
 
 void applyEngine(const Entity &entity, bool on) {
@@ -98,11 +96,28 @@ void applyEngine(const Entity &entity, bool on) {
     }
 }
 
-bool areLightsSet;
 bool areIndicatorsSet;
 
-void applyLights(const Entity &vehicle, bool on) {
-    menu::natives::vehicleSetLights.call(vehicle, on ? lights : 0);
+void setLights(const Vehicle &vehicle, int32_t choice) {
+    menu::natives::vehicleSetLights.call(vehicle, choice == fullBeam ? lightsOn : choice);
+    menu::natives::vehicleSetFullBeam.call(vehicle, choice == fullBeam);
+}
+
+/* Only once for a choice and a vehicle, so that the player can still use the light switch of the game. */
+void updateLights(const Vehicle &vehicle) {
+    static Vehicle lit;
+    static int32_t set;
+    if (vehicle != lit) {
+        if (lit && set != 0) {
+            setLights(lit, 0);
+        }
+        lit = vehicle;
+        set = 0;
+    }
+    if (vehicle && set != lights) {
+        setLights(vehicle, lights);
+        set = lights;
+    }
 }
 
 EntitySwitch switches[] = {
@@ -111,18 +126,17 @@ EntitySwitch switches[] = {
     {alarm, [](const Entity &vehicle, bool on) { devices::setAlarm(vehicle.asVehicle(), on); }},
     {siren, [](const Entity &vehicle, bool on) { menu::natives::vehicleSiren.call(vehicle, on); }},
     {sirenMuted, [](const Entity &vehicle, bool on) { menu::natives::vehicleMuteSiren.call(vehicle, on); }},
-    {areLightsSet, applyLights},
     {areIndicatorsSet, applyIndicators},
 };
 
 void frame() {
     constexpr uint32_t hazardFrames = 20;
     const Vehicle vehicle = Player::current().lastVehicle();
-    areLightsSet = lights != 0;
     areIndicatorsSet = indicators != 0;
     for (EntitySwitch &each : switches) {
         each.update(vehicle);
     }
+    updateLights(vehicle);
     if (indicators == indicator::hazards && frameNumber() % hazardFrames == 0 && vehicle) {
         isOtherSide = !isOtherSide;
         applyIndicators(vehicle, true);
@@ -130,44 +144,58 @@ void frame() {
     rainbowNeon::update(vehicle);
 }
 
+void writeDoor(TextWriter &out) {
+    if (door == 0) {
+        out.write("All doors");
+    } else {
+        out.write("Door {1}", door);
+    }
+}
+
 constexpr IntRange doorRange = {.min = 0, .max = devices::doors, .step = 1, .initial = 0};
 
 constexpr const OffsetId *doorNeeds =
     needs<menu::natives::vehicleOpenDoor, menu::natives::vehicleShutDoor, menu::natives::vehicleBreakDoor>;
 
-constexpr Item items[] = {
-    Section("Doors"),
+constexpr Item neonItems[] = {
+    Choice("Neon underglow", neon, devices::neonNames)
+        .color(devices::neonColorOf)
+        .onChange([] { devices::setNeon(Player::current().lastVehicle(), neon); })
+        .needs(needs<Vehicle::partNeeds>)
+        .about("A part of the vehicle: it stays until you choose Off"),
+    Choice("Rainbow neon", rainbowNeon::speed, rainbowNeon::speedNames)
+        .needs(needs<menu::natives::light>)
+        .about("Lights under the vehicle that change colour; it needs no neon"),
+};
+
+constexpr Item doorAndLightItems[] = {
     Toggle("Open doors", doorsOpen)
         .onChange(changeDoors)
         .needs(doorNeeds)
         .about("Opens all doors; switching it off shuts them"),
-    Number("Door (0 = all)", door, doorRange).needs(doorNeeds).about("Which door the row below works on"),
+    Number("Which door", door, doorRange).shows(writeDoor).needs(doorNeeds).about("The row below works on this one"),
     Choice("Door", doorAction, doorActions)
         .onConfirm(useDoor)
         .needs(doorNeeds)
         .about("Cross does this with the door chosen above"),
-    Toggle("Lock doors", locked).needs(needs<menu::natives::vehicleLock>),
-    Section("Windows"),
+    Toggle("Lock doors", locked).needs(needs<menu::natives::vehicleLock>).about("Nobody can get in from outside"),
     Choice("All windows", windowAction, windowActions)
         .onConfirm(useWindows)
         .needs(needs<menu::natives::vehicleLowerWindows, menu::natives::vehicleRaiseWindow>)
         .about("Cross does this with all windows"),
-    Section("Lights"),
-    Choice("Lights", lights, lightNames).needs(needs<menu::natives::vehicleSetLights>),
-    Choice("Indicators", indicators, indicator::names).needs(needs<menu::natives::vehicleIndicator>),
-    Choice("Neon underglow", neon, devices::neonNames)
-        .onChange([] { devices::setNeon(Player::current().lastVehicle(), neon); })
-        .needs(needs<Vehicle::partNeeds>)
-        .about("A part of the car: it stays until you choose Off"),
-    Choice("Rainbow neon", rainbowNeon::speed, rainbowNeon::speedNames)
-        .needs(needs<menu::natives::light>)
-        .about("Lights under the car that change colour; it needs no neon"),
-    Section("Engine, alarm, siren"),
+    Choice("Lights", lights, lightNames)
+        .needs(needs<menu::natives::vehicleSetLights, menu::natives::vehicleSetFullBeam>)
+        .about("You can still change them with the game's own controls"),
+    Choice("Indicators", indicators, indicator::names)
+        .needs(needs<menu::natives::vehicleIndicator>)
+        .about("Hazards flashes on both sides"),
     Toggle("Keep engine on", engineOn)
         .needs(needs<natives::vehicleKeepEngine>)
         .about("The engine goes on when you get out"),
-    Toggle("Alarm", alarm).needs(needs<menu::natives::vehicleStartAlarm, menu::natives::vehicleSetAlarm>),
-    Toggle("Siren", siren).needs(needs<menu::natives::vehicleSiren>),
+    Toggle("Alarm", alarm)
+        .needs(needs<menu::natives::vehicleStartAlarm, menu::natives::vehicleSetAlarm>)
+        .about("Goes off until you switch it off"),
+    Toggle("Siren", siren).needs(needs<menu::natives::vehicleSiren>).about("For vehicles that have one"),
     Toggle("Mute siren", sirenMuted)
         .needs(needs<menu::natives::vehicleMuteSiren>)
         .about("The lights stay on without the sound"),
@@ -175,6 +203,11 @@ constexpr Item items[] = {
 
 } // namespace
 
+void showNeon(const Page & /*page*/) {
+    neon = devices::neonOf(Player::current().lastVehicle());
+}
+
 const Feature controlsFeature = {.frame = frame};
 
-const Page controlsPage = {.title = "Vehicle Controls", .items = items, .opened = showNeon, .hasFixedRows = true};
+const Rows neonRows = neonItems;
+const Rows doorAndLightRows = doorAndLightItems;

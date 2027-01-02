@@ -2,10 +2,12 @@
 #include "common/door_abi.hpp"
 #include "fake_entities.hpp"
 #include "fake_natives.hpp"
+#include "fake_pause_menu.hpp"
 #include "recorded.hpp"
+#include "rows.hpp"
 
+#include "common/arrow.hpp"
 #include "common/fight.hpp"
-#include "common/screen_box.hpp"
 #include "ol/ol.hpp"
 
 #include <algorithm>
@@ -23,6 +25,8 @@ using Velocity = test::Recorded<natives::entityVelocity>;
 using LastVehicle = test::Recorded<natives::lastVehicle>;
 using PedVehicle = test::Recorded<natives::pedVehicle>;
 using Hold = test::Recorded<menu::natives::entityHold>;
+using OpenDoor = test::Recorded<menu::natives::vehicleOpenDoor>;
+using ShutDoor = test::Recorded<menu::natives::vehicleShutDoor>;
 using Entities = test::FakeEntities<4>;
 
 /* Who made an entity. */
@@ -72,6 +76,8 @@ void openPage(EntityKind around, const char *menu, const char *page) {
     LastVehicle::use();
     PedVehicle::use();
     Hold::use();
+    OpenDoor::use();
+    ShutDoor::use();
     kind = around;
     Entities::use(kind);
     std::ranges::fill(deleted, 0);
@@ -88,8 +94,8 @@ void openPage(EntityKind around, const char *menu, const char *page) {
     test::put(values::entityCell, cellField);
     test::put(values::entityOrigin, originField);
     test::openMenu();
-    CHECK(test::choose(menu));
-    CHECK(test::choose(page));
+    CHECK(rows::choose(menu));
+    CHECK(rows::choose(page));
 }
 
 /* The player drives the first car. */
@@ -111,11 +117,11 @@ float rollWhileHoldingR1() {
 } // namespace
 
 TEST(clearsTheStreetButNotMissions) {
-    openPage(EntityKind::Vehicle, "World Menu", "Clear area");
+    openPage(EntityKind::Vehicle, "World", "Clear the area");
     put(0, 20.0F, street);
     put(1, 20.0F, mission);
     put(2, 90.0F, street);
-    CHECK(test::choose("Clear area"));
+    CHECK(rows::choose("Clear the area now"));
     test::frame();
     CHECK(deleted[0] > 0);
     CHECK_EQUAL(deleted[1], 0);
@@ -125,29 +131,49 @@ TEST(clearsTheStreetButNotMissions) {
 }
 
 TEST(pushesCarsAway) {
-    openPage(EntityKind::Vehicle, "World Menu", "Traffic");
+    openPage(EntityKind::Vehicle, "World", "Traffic & people");
     put(0, 10.0F, street);
     put(1, 100.0F, street);
-    CHECK(test::choose("Push cars away"));
+    CHECK(rows::choose("Push vehicles away"));
     CHECK_EQUAL(SetVelocity::count, 1);
     CHECK_EQUAL(SetVelocity::args[0].u, Entities::handle(0).lo);
 }
 
 TEST(holdsTheTrafficAndLetsGo) {
-    openPage(EntityKind::Vehicle, "World Menu", "Traffic");
+    openPage(EntityKind::Vehicle, "World", "Traffic & people");
     put(0, 10.0F, street);
-    CHECK(test::choose("Freeze traffic"));
+    CHECK(rows::choose("Freeze traffic"));
     test::frames(20);
     CHECK(Hold::count > 0);
     CHECK_EQUAL(Hold::args[2].u, 1);
-    CHECK(test::choose("Freeze traffic"));
+    CHECK(rows::choose("Freeze traffic"));
     test::frames(20);
     CHECK_EQUAL(Hold::args[2].u, 0);
 }
 
+TEST(shutsTheDoorsOfParkedVehiclesAgainWhenSwitchedOff) {
+    constexpr int32_t doors = 6;
+    openPage(EntityKind::Vehicle, "World", "Traffic & people");
+    put(0, 10.0F, street);
+    CHECK(rows::choose("Open parked vehicles"));
+    test::frames(20);
+    CHECK(OpenDoor::count >= doors);
+    CHECK_EQUAL(OpenDoor::args[0].u, Entities::handle(0).lo);
+    CHECK_EQUAL(ShutDoor::count, 0);
+
+    CHECK(rows::choose("Open parked vehicles"));
+    test::frames(20);
+    CHECK_EQUAL(ShutDoor::count, doors);
+    CHECK_EQUAL(ShutDoor::args[0].u, Entities::handle(0).lo);
+    const int32_t opened = OpenDoor::count;
+    test::frames(20);
+    CHECK_EQUAL(OpenDoor::count, opened);
+    CHECK_EQUAL(ShutDoor::count, doors);
+}
+
 TEST(doesABackflip) {
-    openPage(EntityKind::Vehicle, "Vehicle Menu", "Extras");
-    CHECK(test::select("Trick (in a car, X runs it)"));
+    openPage(EntityKind::Vehicle, "Vehicles", "Handling & speed");
+    CHECK(rows::select("Trick"));
     test::press(buttons::padRight);
     CHECK_EQUAL(Spin::count, 0);
     test::press(buttons::cross);
@@ -165,9 +191,9 @@ TEST(doesABackflip) {
 
 TEST(staysOnTwoWheels) {
     constexpr int32_t steps = 3;
-    openPage(EntityKind::Vehicle, "Vehicle Menu", "Extras");
+    openPage(EntityKind::Vehicle, "Vehicles", "Handling & speed");
     drive();
-    CHECK(test::select("R1 stunt (hold R1)"));
+    CHECK(rows::select("Drive on two wheels"));
     for (int32_t i = 0; i < steps; i++) {
         test::press(buttons::padRight);
     }
@@ -190,9 +216,9 @@ TEST(staysOnTwoWheels) {
 }
 
 TEST(staysOnTheOtherTwoWheels) {
-    openPage(EntityKind::Vehicle, "Vehicle Menu", "Extras");
+    openPage(EntityKind::Vehicle, "Vehicles", "Handling & speed");
     drive();
-    CHECK(test::select("R1 stunt (hold R1)"));
+    CHECK(rows::select("Drive on two wheels"));
     test::press(buttons::padLeft); /* the last one */
     const float level = rollWhileHoldingR1();
     lean(-0.4F, 0.917F);
@@ -205,9 +231,9 @@ TEST(staysOnTheOtherTwoWheels) {
 
 TEST(slingsAVehicle) {
     constexpr int32_t enoughFrames = 60;
-    openPage(EntityKind::Vehicle, "Vehicle Menu", "Extras");
+    openPage(EntityKind::Vehicle, "Vehicles", "Handling & speed");
     drive();
-    CHECK(test::select("Trick (in a car, X runs it)"));
+    CHECK(rows::select("Trick"));
     test::press(buttons::padLeft); /* the last one */
     test::press(buttons::cross);
     test::frame();
@@ -221,14 +247,14 @@ TEST(slingsAVehicle) {
 }
 
 TEST(limitsTheSpeed) {
-    openPage(EntityKind::Vehicle, "Vehicle Menu", "Extras");
+    openPage(EntityKind::Vehicle, "Vehicles", "Handling & speed");
     drive();
     test::put(
         natives::entityVelocity, +[](NativeContext *context) {
             const Vec3 fast = {.y = 50.0F, .z = -1.0F};
             std::memcpy(context->result, &fast, sizeof fast);
         });
-    CHECK(test::select("Speed limiter (km/h, 0 = off)"));
+    CHECK(rows::select("Speed limiter"));
     test::press(buttons::padRight);
     test::frame();
     const auto limited = SetVelocity::argument<Vec3>(2);
@@ -278,7 +304,7 @@ TEST(protectsOnlyFriendsFromMissions) {
         {.name = enemies, .group = &enemyGroup},
     };
     static constexpr GroupTable table = {.groups = groups, .count = count(groups)};
-    openPage(EntityKind::Person, "World Menu", "Ped god mode");
+    openPage(EntityKind::Person, "World", "Protect people");
     Invincible::use();
     KeepSeat::use();
     test::put(
@@ -291,32 +317,32 @@ TEST(protectsOnlyFriendsFromMissions) {
     put(0, 10.0F, mission);
     put(1, 10.0F, street);
     put(enemySlot, 10.0F, mission);
-    CHECK(test::choose("Partner & mission allies"));
+    CHECK(rows::choose("Partner & mission allies"));
     Invincible::use();
     test::frames(20);
     CHECK_EQUAL(Invincible::count, 1);
     CHECK_EQUAL(Invincible::args[0].u, Entities::handle(0).lo);
     CHECK_EQUAL(Invincible::args[2].u, 1);
-    CHECK(test::choose("Partner & mission allies"));
+    CHECK(rows::choose("Partner & mission allies"));
 }
 
 TEST(protectsThePeopleThatThePlayerPicks) {
     using Invincible = test::Recorded<natives::entityInvincible>;
     using Health = test::Recorded<natives::entityHealth>;
     constexpr uint32_t outInWorld = 0x4;
-    openPage(EntityKind::Person, "World Menu", "Ped god mode");
+    openPage(EntityKind::Person, "World", "Protect people");
     Invincible::use();
     Health::use();
     Health::result = 100;
     test::Recorded<natives::pedKeepSeat>::use();
-    test::putRest(needs<screenBoxNeeds, friendNeeds>);
+    test::putRest(needs<arrowNeeds, friendNeeds>);
     put(0, 20.0F, street);
     put(1, 10.0F, street);
     for (int32_t slot = 0; slot < 2; slot++) {
         Entities::set(slot, originField, (street << 18U) | outInWorld);
     }
-    CHECK(test::choose("Pick nearby peds"));
-    CHECK(test::choose("Person (10 m)"));
+    CHECK(rows::choose("Pick people near me"));
+    CHECK(rows::choose("Person (10 m)"));
     CHECK_EQUAL(Invincible::args[0].u, Entities::handle(1).lo);
     CHECK_EQUAL(Invincible::args[2].u, 1);
     Invincible::count = 0;
@@ -324,17 +350,94 @@ TEST(protectsThePeopleThatThePlayerPicks) {
     CHECK(Invincible::count >= 1);
     CHECK_EQUAL(Invincible::args[0].u, Entities::handle(1).lo);
 
-    CHECK(test::choose("Person (10 m)"));
+    CHECK(rows::choose("Person (10 m)"));
     CHECK_EQUAL(Invincible::args[2].u, 0);
     Invincible::count = 0;
     test::frames(40);
     CHECK_EQUAL(Invincible::count, 0);
 }
 
+namespace {
+
+constexpr int32_t guardOfBank = 0;
+constexpr int32_t bodyguard = 1;
+constexpr int32_t partner = 2;
+constexpr int32_t passerby = 3;
+
+/* A bank with a guard of its own, and the people of the player. */
+void openBank() {
+    openPage(EntityKind::Person, "World", "Clear the area");
+    test::put(
+        addresses::entityDelete, +[](uintptr_t object) {
+            for (int32_t slot = 0; slot < count(deleted); slot++) {
+                deleted[slot] += Entities::object(slot) == object ? 1 : 0;
+            }
+        });
+    test::put(menu::addresses::personParts, +[](uint32_t /*number*/) { return uintptr_t{1}; });
+    test::put(
+        menu::natives::pedGroup, +[](NativeContext *context) {
+            const bool isOurs = context->args[0].u == Entities::handle(bodyguard).lo;
+            context->result[0].u = isOurs ? static_cast<uint32_t>(PersonGroup::Player) : 0;
+        });
+    test::put(
+        menu::natives::partnerPed, +[](NativeContext *context) {
+            memory::write<Handle>(reinterpret_cast<uintptr_t>(context->result), Entities::handle(partner));
+        });
+    put(guardOfBank, 5.0F, mission);
+    put(bodyguard, 5.0F, mission);
+    put(partner, 5.0F, mission);
+    put(passerby, 5.0F, street);
+}
+
+void clearNow() {
+    std::ranges::fill(deleted, 0);
+    CHECK(rows::choose("Clear the area now"));
+    test::frames(100);
+}
+
+} // namespace
+
+TEST(clearsScriptedPeopleOnlyWhenAsked) {
+    openBank();
+    FakePauseMenu scripts;
+    test::putRest(needs<scriptDataNeeds>);
+    scripts.end();
+    clearNow();
+    CHECK(deleted[passerby] > 0);
+    CHECK_EQUAL(deleted[guardOfBank], 0);
+
+    CHECK(rows::choose("Include scripted people"));
+    clearNow();
+    CHECK(deleted[passerby] > 0);
+    CHECK(deleted[guardOfBank] > 0);
+    CHECK_EQUAL(deleted[bodyguard], 0);
+    CHECK_EQUAL(deleted[partner], 0);
+
+    CHECK(rows::choose("People"));
+    CHECK(rows::choose("Animals"));
+    clearNow();
+    CHECK_EQUAL(deleted[guardOfBank], 0);
+}
+
+TEST(keepsScriptedPeopleInMissions) {
+    openBank();
+    FakePauseMenu scripts;
+    test::putRest(needs<scriptDataNeeds>);
+    scripts.offer(true, true, true, true);
+    CHECK(rows::choose("Include scripted people"));
+    clearNow();
+    CHECK(deleted[passerby] > 0);
+    CHECK_EQUAL(deleted[guardOfBank], 0);
+
+    scripts.end();
+    clearNow();
+    CHECK(deleted[guardOfBank] > 0);
+}
+
 TEST(clearsObjectsButNotDoors) {
     static constexpr uint64_t doorSlot = 1;
     using MapName = menu::abi::MapName;
-    openPage(EntityKind::Object, "World Menu", "Clear area");
+    openPage(EntityKind::Object, "World", "Clear the area");
     test::put(
         addresses::entityDelete, +[](uintptr_t object) {
             for (int32_t slot = 0; slot < count(deleted); slot++) {
@@ -360,11 +463,11 @@ TEST(clearsObjectsButNotDoors) {
     put(1, 20.0F, 0);
     put(2, 20.0F, mission);
     put(3, 90.0F, 0);
-    CHECK(test::choose("Clear area"));
+    CHECK(rows::choose("Clear the area now"));
     test::frame();
     CHECK_EQUAL(deleted[0], 0);
-    CHECK(test::choose("Objects"));
-    CHECK(test::choose("Clear area"));
+    CHECK(rows::choose("Objects"));
+    CHECK(rows::choose("Clear the area now"));
     test::frames(3);
     CHECK_EQUAL(deleted[0], 1);
     CHECK_EQUAL(deleted[1], 0);
@@ -374,10 +477,10 @@ TEST(clearsObjectsButNotDoors) {
 }
 
 TEST(theBlackHolePullsObjectsThatNobodyHolds) {
-    using Wake = test::Recorded<menu::natives::entityWake>;
+    using Wake = test::Recorded<natives::entityWake>;
     static uint8_t attachment[0x150];
     attachment[0x14c] = 1;
-    openPage(EntityKind::Object, "World Menu", "Sky & Physics");
+    openPage(EntityKind::Object, "World", "Gravity & black hole");
     Wake::use();
     test::put(values::entityId, numberField);
     test::put(
@@ -388,15 +491,15 @@ TEST(theBlackHolePullsObjectsThatNobodyHolds) {
         put(slot, slot == 2 ? 90.0F : 20.0F, 0);
         Entities::set(slot, numberField, slot);
     }
-    CHECK(test::select("Black hole pulls"));
+    CHECK(rows::choose("Black hole"));
+    CHECK(rows::select("Black hole pulls"));
     test::press(buttons::padLeft); /* objects */
-    CHECK(test::choose("Black hole"));
     test::frames(20);
     CHECK(Wake::count > 0);
     CHECK_EQUAL(Wake::args[0].u, Entities::handle(0).lo);
     CHECK(SetVelocity::count > 0);
 
-    CHECK(test::choose("Black hole"));
+    CHECK(rows::choose("Black hole"));
     test::frame();
     Wake::count = 0;
     test::frames(20);

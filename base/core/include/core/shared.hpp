@@ -1,11 +1,36 @@
 #pragma once
 
+#include "core/api_box.hpp"
 #include "core/code_hook_box.hpp"
+#include "core/companion_box.hpp"
+#include "core/external_pad.hpp"
+#include "core/language_box.hpp"
 #include "core/music_box.hpp"
+#include "core/theme_box.hpp"
+#include "core/update_box.hpp"
+#include "core/tv_box.hpp"
 #include "ol/text.hpp"
+#include "ol/trace.hpp"
 #include "ol/types.hpp"
 
+#if OL_TRACE >= 1
+#include "core/trace_box.hpp"
+#endif
+
 namespace ol {
+
+/* How the loader asks the core to let go of the game, so that another build can take its place. Each field is written
+ * by one side only. */
+struct LeaveBox {
+    enum class Stage : uint32_t {
+        Here,
+        Leaving, /* the loader can take back that it asked until this, but not any more */
+        Gone,    /* whatever the game still calls in the core does nothing */
+    };
+
+    uint32_t isAsked;
+    Stage stage;
+};
 
 /*
  * The block the loader maps next to the core. The core writes log lines and saved settings into it;
@@ -13,7 +38,10 @@ namespace ol {
  * sensors of the console say in return.
  */
 struct SharedBlock {
-    static constexpr uint32_t expectedMagic = 0x4F4C5348; /* "OLSH" */
+    static constexpr uint32_t expectedMagic = 0x4F4C504B; /* "OLPK": tv32 / 0.9.0 (PC Mods removed,
+                                                           * so the block shrank; a tv31 loader would
+                                                           * write its PcModsBox past the end, so the
+                                                           * pairing is refused, not silent). */
     static constexpr int32_t logLineCount = 8;
     static constexpr int32_t logLineSize = 256;
     static constexpr int32_t settingsCapacity = 0x28000;
@@ -31,6 +59,17 @@ struct SharedBlock {
     volatile int32_t fanSpeed; /* in percent, 0 while not known */
     MusicBox music;
     CodeHookBox codeHooks;
+    ApiBox api;
+    LeaveBox leave;
+    ThemeBox themes;
+    TvBox tv;
+    ExternalPadBox externalPad;
+    UpdateBox update;
+    LanguageBox languages;
+    CompanionBox companion;
+#if OL_TRACE >= 1
+    TraceBox trace; /* only in a build with TRACE, and the last one, so that all others are where they always are */
+#endif
 
     void log(const char *message);
     /* `write` returns the length of what it wrote. */

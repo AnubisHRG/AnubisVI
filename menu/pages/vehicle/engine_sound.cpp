@@ -79,22 +79,30 @@ bool isReplaceable(uintptr_t sounds) {
     return now.voice == 0 || memory::read<uint32_t>(now.voice + stateAt) == isPlaying;
 }
 
+/* The last vehicle that got the sound of another one. */
+struct Borrowed {
+    Vehicle vehicle;
+    VehicleModel model = VehicleModel::None;
+};
+Borrowed borrowed;
+
 /* Tells the player when it worked. */
-void useEngineOf(const Vehicle &vehicle, VehicleModel model, const char *success) {
+void useEngineOf(const Vehicle &vehicle, VehicleModel model, const Message &success) {
     auto *const set =
         menu::addresses::vehicleSoundSet.function<void(uintptr_t, SoundSource *, bool, uint32_t, void *)>();
     if (!vehicle) {
-        showHelp("Get in a vehicle first.");
+        showProblem("Get in a vehicle first.");
         return;
     }
     SoundSource engine = ModelStore().engineOf(model);
     const uintptr_t sounds = soundsOf(vehicle);
     if (engine.sound == 0) {
-        showHelp("That vehicle has no engine sound.");
+        showProblem("That vehicle has no engine sound.");
     } else if (sounds == 0 || !set || !isReplaceable(sounds)) {
-        showHelp("The sound of this vehicle cannot be changed now.");
+        showProblem("The sound of this vehicle cannot be changed now.");
     } else {
         set(sounds, &engine, false, 0, nullptr);
+        borrowed = {.vehicle = vehicle, .model = model};
         showHelp(success);
     }
 }
@@ -111,9 +119,7 @@ void useOwn() {
 }
 
 void useEngineOf(const CatalogEntry &entry) {
-    char text[128];
-    TextWriter(text).append("Your vehicle now sounds like: ", entry.name);
-    useEngineOf(Player::current().vehicle(), vehicleOf(entry), text);
+    useEngineOf(Player::current().vehicle(), vehicleOf(entry), {"Your vehicle now sounds like: {1}", entry.name});
 }
 
 constexpr Item ownItem =
@@ -126,6 +132,7 @@ void openGroups(const Page & /*page*/) {
         .choose = useEngineOf,
         .needs = needs<soundNeeds>,
         .above = &ownItem,
+        .areNames = true,
     };
     vehicles.open(engineSoundPage);
 }
@@ -133,3 +140,14 @@ void openGroups(const Page & /*page*/) {
 } // namespace
 
 Page engineSoundPage = {.title = "Engine sound", .opened = openGroups, .keepsRows = true};
+
+void writeEngineSound(TextWriter &out) {
+    const Vehicle vehicle = Player::current().vehicle();
+    if (!vehicle) {
+        out.write("Not in a vehicle");
+        return;
+    }
+    const bool isBorrowed = vehicle == borrowed.vehicle && borrowed.model != static_cast<VehicleModel>(vehicle.model());
+    const VehicleInfo *const info = isBorrowed ? infoOf(borrowed.model) : nullptr;
+    out.append(info ? RowText(Name{nameOf(*info)}) : "Its own");
+}

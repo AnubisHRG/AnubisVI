@@ -34,9 +34,29 @@ Some natives take x, y and z as three floats instead of a vector. The handler sh
 loads 16 bytes from `args` wants a vector.
 
 Almost every native takes one global lock, which the same thread may take again. Calling natives from
-another native, as the frame hook does, is therefore fine. The lock does not make game data safe to
+a hook inside another native is therefore fine. The lock does not make game data safe to
 use from other threads. Natives that work on "the current script" see whichever script the hook
 interrupted, and entities made that way may be removed when that script ends.
+
+Some natives crash without a script, such as the one that makes a camera, and the game forgets a model that was asked for
+without one. The base's own hooks run while a script does. Should the menu ever run at another time, such as from a hook
+of your own, it takes part in the game's main script for that frame, so features need not think about it. The log then
+says once whether it works: `script: takes part in number …`.
+
+That is not possible while the game has no script at all, such as while a save loads. Check for it before a native that
+crashes without one:
+
+```cpp
+void explodeCar() {
+    const ScriptScope script;
+    if (script) {
+        natives::vehicleExplode.call(Player::current().vehicle(), true, 0, 0, 0);
+    }
+}
+```
+
+What a native makes or keeps goes when the script ends that was running then. For something that should stay, take the
+main script, which runs all the time: `const ScriptScope script(ScriptScope::Which::Main);`. `Entity::keep()` does.
 
 ## Finding one
 
@@ -81,4 +101,4 @@ Two natives draw in a list of 400 entries that the game empties every frame:
 | `0x6ea1140` | `0xc55c0c33d58cec75` | anchor, 5 floats, r, g, b, a: a rectangle |
 | `0x6ea6090` | `0x8d4db9b0a2ce7065` | dictionary, texture, center x and y, width, height, angle, r, g, b, a, then left, top, right and bottom of the part to show, 0 to 1 |
 
-The game's text natives do not show anything when called from the frame hook. Use `showOverlayText`.
+The game's text natives do not show anything when called from the tick. Use `showOverlayText`.

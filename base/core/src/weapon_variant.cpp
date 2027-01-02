@@ -62,17 +62,20 @@ bool goesInto(const CatalogItem &weapon, const CatalogItem &item) {
     return false;
 }
 
-WeaponVariant read(uintptr_t address, const ItemCatalog &catalog) {
+WeaponVariant read(uintptr_t address) {
     const auto assembly = memory::read<Assembly>(address);
     if (assembly.asset.isLoaded != 1 || assembly.weapon == 0 || assembly.partCount == 0 || assembly.parts == 0) {
         return {};
     }
-    const uint32_t weapon = itemOf(assembly.weapon);
-    const uint32_t item = itemOf(memory::readPointer(assembly.parts));
-    if (!goesInto(catalog.find(weapon), catalog.find(item))) {
-        return {};
-    }
-    return {.id = assembly.asset.id, .weapon = static_cast<Weapon>(weapon), .item = item};
+    return {
+        .id = assembly.asset.id,
+        .weapon = static_cast<Weapon>(itemOf(assembly.weapon)),
+        .item = itemOf(memory::readPointer(assembly.parts)),
+    };
+}
+
+bool isSpecial(const WeaponVariant &variant, const ItemCatalog &catalog) {
+    return goesInto(catalog.find(static_cast<uint32_t>(variant.weapon)), catalog.find(variant.item));
 }
 
 } // namespace
@@ -85,11 +88,26 @@ List<const WeaponVariant> weaponVariants(List<WeaponVariant> room) {
     const ItemCatalog catalog;
     int32_t used = 0;
     for (uint32_t i = 0; i < table.size() && used < room.size(); i++) {
-        if (const WeaponVariant variant = read(table.at(i), catalog)) {
+        if (const WeaponVariant variant = read(table.at(i)); variant && isSpecial(variant, catalog)) {
             room[used++] = variant;
         }
     }
     return {room.begin(), used};
+}
+
+WeaponVariant shopVariantOf(Weapon weapon) {
+    if (!areKnown(needs<weaponVariantNeeds>)) {
+        return {};
+    }
+    const AssetTable table(addresses::weaponVariants);
+    const ItemCatalog catalog;
+    for (uint32_t i = 0; i < table.size(); i++) {
+        const WeaponVariant variant = read(table.at(i));
+        if (variant && variant.weapon == weapon && !isSpecial(variant, catalog)) {
+            return variant;
+        }
+    }
+    return {};
 }
 
 const char *nameOf(const WeaponVariant &variant) {

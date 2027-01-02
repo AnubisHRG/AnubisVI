@@ -4,6 +4,7 @@
 #include "ol_loader/song.hpp"
 
 #include <cmath>
+#include <filesystem>
 
 using namespace ol;
 using namespace ol::loader;
@@ -125,14 +126,65 @@ TEST(endsWhereTheFileIsCutOff) {
 
 TEST(listsTheSongsOfAFolder) {
     const SongFolder folder;
-    for (const char *const name : {"b.WAV", "a.wav", "C.wav", "d.Mp3", "notes.txt", "._a.wav", ".wav"}) {
+    for (const char *const name :
+         {"b.WAV", "a.wav", "C.wav", "d.Mp3", "e.flac", "f.wave", "g.ogg", "h.m4a", "notes.txt", "._a.wav", ".wav"}) {
         folder.write(name, "");
     }
     const std::vector<std::string> songs = songsIn(folder.path());
-    CHECK_EQUAL(songs.size(), 4U);
+    CHECK_EQUAL(songs.size(), 8U);
     CHECK_EQUAL(songs[0], "a.wav");
     CHECK_EQUAL(songs[1], "b.WAV");
     CHECK_EQUAL(songs[2], "C.wav");
     CHECK_EQUAL(songs[3], "d.Mp3");
+    CHECK_EQUAL(songs[4], "e.flac");
+    CHECK_EQUAL(songs[5], "f.wave");
+    CHECK_EQUAL(songs[6], "g.ogg");
+    CHECK_EQUAL(songs[7], "h.m4a");
     CHECK(songsIn(folder.path("missing")).empty());
+}
+
+TEST(readsAnEightBitWaveFile) {
+    /* 8-bit WAV samples are unsigned, centred on 128. */
+    std::string file = "RIFF";
+    const auto add = [&file](auto value) { file.append(reinterpret_cast<const char *>(&value), sizeof value); };
+    add(uint32_t{0});
+    file += "WAVEfmt ";
+    add(uint32_t{16});
+    add(uint16_t{1});     /* whole numbers */
+    add(uint16_t{1});     /* one channel */
+    add(uint32_t{48000}); /* rate */
+    add(uint32_t{48000}); /* bytes per second */
+    add(uint16_t{1});     /* frame size */
+    add(uint16_t{8});     /* bits */
+    file += "data";
+    add(uint32_t{3});
+    file += std::string("\x80\xff\x00", 3); /* silence, loudest, quietest */
+    const SongFolder folder;
+    folder.write("a.wave", file);
+    std::optional<Song> song = Song::open(folder.path("a.wave"));
+    CHECK(song.has_value());
+    const std::vector<SoundFrame> frames = readAll(*song);
+    CHECK_EQUAL(frames.size(), 3U);
+    CHECK_EQUAL(frames[0].left, 0);
+    CHECK(frames[1].left > 30000);
+    CHECK(frames[2].left < -30000);
+}
+
+TEST(listsAlbumFoldersUnderAStation) {
+    const SongFolder folder;
+    std::filesystem::create_directories(folder.path("Album/Disc"));
+    std::filesystem::create_directories(folder.path("Album/Disc/TooDeep"));
+    std::filesystem::create_directory(folder.path(".hidden"));
+    folder.write("loose.m4a", "");
+    folder.write("Album/one.wav", "");
+    folder.write("Album/Disc/two.flac", "");
+    folder.write("Album/Disc/TooDeep/three.wav", "");
+    folder.write(".hidden/four.wav", "");
+    const std::vector<std::string> songs = songsIn(folder.path());
+    CHECK_EQUAL(songs.size(), 3U);
+    CHECK_EQUAL(songs[0], "Album/Disc/two.flac");
+    CHECK_EQUAL(songs[1], "Album/one.wav");
+    CHECK_EQUAL(songs[2], "loose.m4a");
+    CHECK(hasSongsDirectlyIn(folder.path()));
+    CHECK(hasSongsDirectlyIn(folder.path("Album/Disc")));
 }

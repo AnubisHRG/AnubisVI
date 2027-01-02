@@ -1,4 +1,8 @@
 #include "common/entity_data.hpp"
+#include "common/fight.hpp"
+#include "common/people.hpp"
+#include "misc/mission_control.hpp"
+#include "self/self.hpp"
 #include "world/world.hpp"
 
 using namespace ol;
@@ -8,6 +12,7 @@ namespace {
 int32_t radius; /* metres */
 bool vehicles;
 bool people;
+bool scriptedPeople;
 bool animals;
 bool objects;
 
@@ -16,6 +21,7 @@ struct Clearing {
     float radius = 0.0F;
     bool vehicles = false;
     bool people = false;
+    bool scriptedPeople = false;
     bool animals = false;
     uint32_t framesLeft = 0; /* how long to look for more traffic and people */
     uint32_t nextObject = 0; /* in the list of objects */
@@ -37,14 +43,32 @@ bool isLooseObject(uintptr_t object) {
     return !isFromMission(object) && !isAttached(object) && !isDoor(object);
 }
 
-bool isWanted(const Entity &entity, EntityKind kind) {
-    if (!entity.isStreetLife()) {
+/* Bodyguards, the partner, the body that waits for the player, and whom the story still needs. */
+bool belongsToPlayer(const Person &person) {
+    return groupOf(person) == PersonGroup::Player || person == menu::natives::partnerPed.call<Person>() ||
+           person == ownBody() || isFromStory(person.model());
+}
+
+/* Those that a script put there, such as the guards of a bank. */
+bool isWantedFromScript(const Person &person) {
+    return clearing.scriptedPeople && person.isFromMission() && !belongsToPlayer(person) && !isInMission();
+}
+
+bool isWantedPerson(const Person &person) {
+    if (!isComplete(person.object())) {
         return false;
     }
-    if (kind == EntityKind::Vehicle) {
-        return entity != Player::current().lastVehicle();
+    if (person.isAnimal()) {
+        return clearing.animals && person.isStreetLife();
     }
-    return (entity.asPerson().isAnimal() ? clearing.animals : clearing.people) && isComplete(entity.object());
+    return person.isStreetLife() ? clearing.people : isWantedFromScript(person);
+}
+
+bool isWanted(const Entity &entity, EntityKind kind) {
+    if (kind == EntityKind::Person) {
+        return isWantedPerson(entity.asPerson());
+    }
+    return entity.isStreetLife() && entity != Player::current().lastVehicle();
 }
 
 constexpr int32_t mostPerFrame = 6;
@@ -101,13 +125,14 @@ void frame() {
 
 void start() {
     if (!vehicles && !people && !animals && !objects) {
-        showHelp("Choose what to clear first.");
+        showProblem("Choose what to clear first.");
         return;
     }
     clearing = {
         .radius = static_cast<float>(radius),
         .vehicles = vehicles,
         .people = people,
+        .scriptedPeople = people && scriptedPeople,
         .animals = animals,
         .framesLeft = clearFrames,
         .isClearingObjects = objects,
@@ -117,21 +142,33 @@ void start() {
 constexpr IntRange radiusRange = {.min = 10, .max = 200, .step = 10, .initial = 50};
 
 constexpr Setting settings[] = {
-    {"clear_radius", radius, radiusRange}, {"clear_vehicles", vehicles, true}, {"clear_people", people, true},
+    {"clear_radius", radius, radiusRange}, {"clear_vehicles", vehicles, true},
+    {"clear_people", people, true},        {"clear_scripted_people", scriptedPeople, false},
     {"clear_animals", animals, false},     {"clear_objects", objects, false},
 };
 
 constexpr const OffsetId *personNeeds = needs<Entity::removeNeeds, menu::addresses::personParts>;
 
 constexpr Item items[] = {
-    Number("Radius (m)", radius, radiusRange),
-    Toggle("Vehicles", vehicles).needs(needs<Entity::removeNeeds>),
-    Toggle("Peds", people).needs(personNeeds),
-    Toggle("Animals", animals).needs(personNeeds),
+    Number("How far", radius, radiusRange, " m").about("Clears everything up to this far from you"),
+    Toggle("Vehicles", vehicles)
+        .foundBy("cars")
+        .needs(needs<Entity::removeNeeds>)
+        .about("Clear the area takes away vehicles, but not your own"),
+    Toggle("People", people)
+        .needs(personNeeds)
+        .about("Clear the area takes away people, but not those that a script made"),
+    Toggle("Include scripted people", scriptedPeople)
+        .partOf(people)
+        .foundBy("guards bank")
+        .needs(needs<Entity::removeNeeds, menu::addresses::personParts, menu::natives::pedGroup,
+                     menu::natives::partnerPed, scriptDataNeeds>)
+        .about("Also those a script made, such as bank guards; not your bodyguards, nor in missions"),
+    Toggle("Animals", animals).needs(personNeeds).about("Clear the area takes away animals too"),
     Toggle("Objects", objects)
         .needs(needs<Entity::removeNeeds, menu::addresses::entityAttachment, doorNeeds>)
         .about("Things on the street; doors and what belongs to a mission stay"),
-    Action("Clear area", start).needs(needs<nearbyNeeds>).about("Your own vehicle and the people of missions stay"),
+    Action("Clear the area now", start).needs(needs<nearbyNeeds>).about("Takes away what is switched on above"),
 };
 
 } // namespace
@@ -148,4 +185,4 @@ void clearStreets() {
 
 const Feature clearFeature = {.settings = settings, .frame = frame};
 
-const Page clearPage = {.title = "Clear area", .items = items};
+const Page clearPage = {.title = "Clear the area", .items = items};

@@ -43,9 +43,19 @@ template <typename Info, typename Kind, int32_t kinds, int32_t most> class Group
     static uint64_t idOf(const VehicleInfo &info) { return static_cast<uint64_t>(info.model); }
     static uint64_t idOf(const WeaponInfo &info) { return static_cast<uint64_t>(info.weapon); }
 
+    /* A search also finds a vehicle by who makes it. */
+    static const char *foundBy(const VehicleInfo &info) { return info.make; }
+    static const char *foundBy(const WeaponInfo & /*info*/) { return nullptr; }
+
     void writeEntry(int32_t index, const Info &info) {
         TextWriter(names_[index]).append(nameOf(info));
-        entries_[index] = {.name = names_[index], .id = idOf(info), .picture = info.picture};
+        entries_[index] = {
+            .name = names_[index],
+            .id = idOf(info),
+            .picture = info.picture,
+            .rowId = info.englishName,
+            .foundBy = foundBy(info),
+        };
     }
 
     CatalogGroup groups_[kinds];

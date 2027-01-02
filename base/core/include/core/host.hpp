@@ -15,23 +15,36 @@ namespace ol {
 /* Stands for an entry the running game version does not have. */
 inline constexpr uint64_t unknownOffset = UINT64_MAX;
 
-/* The data starts with 256 RGB colours, and then has the number of its colour for each pixel. */
 struct Picture {
     static constexpr uint64_t colors = 256;
+
+    enum class Format : int32_t {
+        Palette, /* the data starts with 256 RGB colours, and then has the number of its colour for each pixel */
+        Rgb,     /* three bytes for each pixel */
+        Rgba,    /* four bytes for each pixel, the last one how solid it is (Arabic text of our own) */
+    };
 
     const uint8_t *data;
     int32_t width;
     int32_t height;
+    Format format;
+};
+
+/* The picture at the top of the menu, in the built-in theme with this name. */
+struct HeaderPicture {
+    char name[64];
+    Picture picture;
 };
 
 struct Host {
+    static constexpr int32_t mostHeaders = 16;
+
     uint64_t offsets[offsetCount]; /* live addresses and plain values, by OffsetId::index */
     uint64_t imageBase;
 
     uint64_t (*clock)(); /* microseconds; may be nullptr */
 
-    Picture header;
-    Picture footer;
+    HeaderPicture headers[mostHeaders]; /* the unused ones have no name */
 
     const char *gameVersion;
     const char *gameTitle;
@@ -53,19 +66,24 @@ void resetHelp();
 /* The loader finds these by name. */
 extern "C" {
 
-/* From the per-frame hook. Does its work once per game frame. */
+/* After each script of the game. Does its work once per game frame. */
 void ol_core_tick();
 
-/* What the game gets to see of the controller. The trampoline writes the stick over the one it read. */
+/* What the game gets to see of the controller. The trampoline writes the sticks over those it read. */
 struct PadAnswer {
     uint32_t hidden; /* buttons */
-    uint8_t rightX;  /* centered at 128 */
+    uint8_t leftX;   /* centered at 128, like the others */
+    uint8_t leftY;
+    uint8_t rightX;
     uint8_t rightY;
 };
 static_assert(sizeof(PadAnswer) == sizeof(uint64_t), "it must fit into one register");
 
-/* From the controller hook, possibly on another thread. Sticks are signed and centered at 0. */
-PadAnswer ol_core_pad(uint32_t held, int8_t leftX, int8_t leftY, int8_t rightX, int8_t rightY);
+/* From the controller hook, before the one below, with what the game just read. Adds the external controller to it. */
+void ol_core_external_pad(GamePad *read, int32_t controllerId);
+
+/* From the controller hook, possibly on another thread, for each controller. Sticks are signed and centered at 0. */
+PadAnswer ol_core_pad(uint32_t held, int8_t leftX, int8_t leftY, int8_t rightX, int8_t rightY, int32_t controllerId);
 
 /* From the render thread's Acquire hook, with the render holder. */
 void ol_core_render(void *holder);

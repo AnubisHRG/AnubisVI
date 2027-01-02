@@ -1,13 +1,18 @@
 #include "ol/memory.hpp"
 
 #include "core/host.hpp"
+#include "ol/trace.hpp"
 
 namespace ol::memory {
 
 namespace {
 
 constexpr uintptr_t lowest = 0x10000;
+#ifdef __aarch64__
+constexpr uintptr_t highest = 0x1000000000000; /* only for the tests, on an ARM computer */
+#else
 constexpr uintptr_t highest = 0x800000000000;
+#endif
 
 /* The game's code can be run but not read, so touching it crashes. */
 bool overlapsCode(uintptr_t address, size_t size) {
@@ -30,7 +35,11 @@ bool readBytes(uintptr_t address, void *out, size_t size) {
 }
 
 bool writeBytes(uintptr_t address, const void *data, size_t size) {
-    if (!isReadable(address, size)) {
+    const bool isAllowed = isReadable(address, size);
+    if (trace::level >= 1) {
+        trace::write(address, data, size, !isAllowed, __builtin_return_address(0));
+    }
+    if (!isAllowed) {
         return false;
     }
     __builtin_memcpy(reinterpret_cast<void *>(address), data, size);

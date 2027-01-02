@@ -65,22 +65,53 @@ bool hasCodeSizeOf(const Game &game, const Build &build) {
     return code != memory.end() && code->end == game.base + remote::wholePages(size);
 }
 
-/* Without a version to go by, the build whose code fits. */
-const Build *guessBuild(const Game &game) {
-    for (const Build &build : builds) {
-        const bool fits =
-            game.process.hidesCode() ? hasCodeSizeOf(game, build) : isInPlace(game, build, natives::playerHandle.index);
-        if (build.hasTitle(game.title) && fits) {
-            return &build;
+enum class Fit : uint8_t { Same, Other, Unknown };
+
+/* Other tools may have replaced a few of the pointers. A game that still loads has nothing there yet. */
+Fit compare(const Game &game, const Build &build) {
+    constexpr int32_t mostReplaced = 8;
+    int32_t same = 0;
+    int32_t others = 0;
+    for (const KnownPointer &pointer : build.pointers) {
+        const uint64_t found = game.process.readPointer(game.base + (pointer.place - build.imageBase));
+        if (found == game.base + (pointer.target - build.imageBase)) {
+            same++;
+        } else if (isInImage(game.base, found)) {
+            others++;
         }
     }
-    return nullptr;
+    if (same + mostReplaced >= build.pointers.size()) {
+        return Fit::Same;
+    }
+    return others > mostReplaced ? Fit::Other : Fit::Unknown;
+}
+
+struct Recognized {
+    const Build *build = nullptr;
+    bool isOther = true; /* none of those that are supported */
+};
+
+Recognized recognize(const Game &game) {
+    Recognized result;
+    for (const Build &build : builds) {
+        const Fit fit = compare(game, build);
+        if (fit == Fit::Same) {
+            return {.build = &build, .isOther = false};
+        }
+        result.isOther = result.isOther && fit == Fit::Other;
+    }
+    return result;
 }
 
 template <typename... Parts> std::string join(const Parts &...parts) {
     char text[256];
     TextWriter(text).append(detail::asText(parts)..., "");
     return text;
+}
+
+std::string versionOf(const GameCheck &check) {
+    const std::string version = check.game.build->version;
+    return check.version == version ? version : version + " (the console says " + check.version + ")";
 }
 
 /* Whether the game's code and the controller's slot are as expected. */
@@ -103,7 +134,7 @@ void checkCode(GameCheck &check) {
     const bool isSlotGood = slot && isImportLoaded(*slot, game.base, stubAddress);
 
     check.state = matched == total && isStubGood && isSlotGood ? GameState::Ready : GameState::NotReady;
-    check.detail = join(game.title, " ", game.build->version, ", pid ", game.process.id(), ", base ", Hex{game.base},
+    check.detail = join(game.title, " ", versionOf(check), ", pid ", game.process.id(), ", base ", Hex{game.base},
                         ": natives ", matched, "/", total, ", controller stub ", isStubGood ? "ok" : "MISMATCH",
                         ", slot ", isSlotGood ? "ok" : "not ready");
 }
@@ -119,7 +150,7 @@ void checkData(GameCheck &check) {
     const bool isPadGood = pad && isImportLoaded(*pad, game.base, game.address(addresses::padStub));
 
     check.state = isSizeGood && matched == total && isPadGood ? GameState::Ready : GameState::NotReady;
-    check.detail = join(game.title, " ", game.build->version, ", pid ", game.process.id(), ", base ", Hex{game.base},
+    check.detail = join(game.title, " ", versionOf(check), ", pid ", game.process.id(), ", base ", Hex{game.base},
                         ": the code is hidden, its size ", isSizeGood ? "ok" : "MISMATCH", ", routines ", matched, "/",
                         total, ", controller ", isPadGood ? "ok" : "not ready");
 }
@@ -148,16 +179,7 @@ GameCheck checkGame() {
     Game &game = check.game;
     game.process = running->process;
     game.title = running->title;
-    if (const std::optional<std::string> version = installedVersion(game.title)) {
-        check.version = *version;
-        game.build = findBuild(game.title, *version);
-        if (!game.build) {
-            check.state = GameState::Unsupported;
-            check.detail = join(game.title, " ", *version, " is not supported");
-            return check;
-        }
-    }
-
+    check.version = installedVersion(game.title).value_or("unknown version");
     check.state = GameState::NotReady;
     game.base = game.process.base();
     if (game.base == 0) {
@@ -165,11 +187,16 @@ GameCheck checkGame() {
         return check;
     }
     game.process.lookAtCode();
-    if (!game.build) {
-        game.build = guessBuild(game);
+
+    const Recognized recognized = recognize(game);
+    if (recognized.isOther) {
+        check.state = GameState::Unsupported;
+        check.detail = join(game.title, " ", check.version, " is not supported: its functions are in other places");
+        return check;
     }
+    game.build = recognized.build ? recognized.build : findBuild(game.title, check.version);
     if (!game.build) {
-        check.detail = join(game.title, ": could not read the game version, and its code matches no supported one");
+        check.detail = join(game.title, " ", check.version, ": its data is not there yet");
         return check;
     }
     if (game.process.hidesCode()) {

@@ -66,7 +66,10 @@ uint64_t modelOf(uintptr_t object);
  */
 bool isRemoved(uintptr_t object);
 
-/* Whether a mission made it. */
+/* Who made it: 1-5 street life, 6 permanent (parked and map-placed), 7 a mission, or 0. */
+uint32_t originOf(uintptr_t object);
+
+/* Whether a mission made it, or it is permanent: origin 6 or 7. */
 bool isFromMission(uintptr_t object);
 
 /* Takes it out of the world. Returns false for the player and the vehicle they are in. */

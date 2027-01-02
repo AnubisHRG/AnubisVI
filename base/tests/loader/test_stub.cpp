@@ -10,6 +10,7 @@ namespace {
 
 constexpr uint64_t first = 0x1122334455667788;
 constexpr uint64_t second = 0x99aabbccddeeff00;
+constexpr uint64_t third = 0x0102030405060708;
 
 std::string hex(const MachineCode &code) {
     std::string text;
@@ -22,21 +23,15 @@ std::string hex(const MachineCode &code) {
 
 } // namespace
 
-TEST(theFrameTrampoline) {
-    CHECK_EQUAL(hex(frameTrampoline(first, second)), "4883ec0848b8"
-                                                     "8877665544332211"
-                                                     "ffd048b8"
-                                                     "00ffeeddccbbaa99"
-                                                     "ffd04883c408c3");
-}
-
 TEST(thePadTrampoline) {
-    CHECK_EQUAL(hex(padTrampoline(first, second)),
-                "53415441554889f348b8"
+    CHECK_EQUAL(hex(padTrampoline(first, third, second)),
+                "53415441554189fc4889f348b8"
                 "8877665544332211"
-                "ffd04189c585c0753a8b3b0fb6730483ee800fb6530583ea800fb64b0683e980440fb643074183e88048b8"
+                "ffd04189c585c0754e4889df4489e648b8"
+                "0807060504030201"
+                "ffd08b3b0fb6730483ee800fb6530583ea800fb64b0683e980440fb643074183e8804589e148b8"
                 "00ffeeddccbbaa99"
-                "ffd089c1f7d1210b48c1e820668943064489e8415d415c5bc3");
+                "ffd089c1f7d1210b48c1e8208943044489e8415d415c5bc3");
 }
 
 TEST(theRenderTrampoline) {
@@ -81,7 +76,7 @@ TEST(theCodeTrampoline) {
 TEST(theSharedMemoryStub) {
     constexpr SharedMemoryCalls calls = {.open = first, .map = second, .close = 0x0102030405060708};
     CHECK_EQUAL(hex(sharedMemoryStub(calls, {"/ol_mem"}, 0x14000000, 0x18a000, second)),
-                "5357"
+                "53575652"
                 "48b82f6f6c5f6d656d00504889e7be0200000031d2"
                 "48b88877665544332211ffd0"
                 "85c07846"
@@ -89,6 +84,6 @@ TEST(theSharedMemoryStub) {
                 "48b800ffeeddccbbaa99ffd0"
                 "483d00f0ffff7303488900"
                 "89df48b80807060504030201ffd0"
-                "4883c4085f5b"
+                "4883c4085a5e5f5b"
                 "48b800ffeeddccbbaa99ffe0");
 }

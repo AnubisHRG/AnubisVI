@@ -1,25 +1,20 @@
 #pragma once
 
-#include "ol/menu.hpp"
+#include "core/origin.hpp"
 
 namespace ol {
 
-/* Finds the rows whose label has all words of the text, on a page and on the pages below it. Returns a page with those
- * rows, which work there as they do on their own page. A search from that page starts where the last one did. */
+/* Finds the rows that have all words of the text in their label or in what they are also found by (Item::foundBy), on
+ * a page and on the pages below it. When a word of the text is a whole word of the latter, such as a make, the rows
+ * that have such words come first. Returns a page with those rows, which work there as they do on their own page. A
+ * search from that page starts where the last one did. */
 const Page &search(const Page &page, const char *text);
 
-/* A row and the page that it is on. */
-struct PageRow {
-    const Page *page;
-    const Item *item;
-};
-
-/* Where a row was found, when the page is the one with the results. Any other row is on its own page. */
-PageRow originOf(const Page &page, const Item &item);
-
-/* The same for a row that is about to be used. Some pages share their rows with others, so they are opened again first.
- */
-PageRow openOriginOf(const Page &page, const Item &item);
+/* Whether it is the page with the results, whose rows are those of others: see origin.hpp. */
+bool isSearchPage(const Page &page);
+PageRow openFound(const Item &item);
+RowPath pathOfFound(const Item &item);
+bool canBeLocated(const Item &item); /* or else it has no such path */
 
 /* The last text that was searched for. */
 const char *lastSearch();

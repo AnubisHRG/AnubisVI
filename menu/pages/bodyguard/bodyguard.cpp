@@ -3,10 +3,14 @@
 #include "adult/adult.hpp"
 #include "bodyguard/formation.hpp"
 #include "common/arming.hpp"
+#include "common/arranged.hpp"
+#include "common/arrow.hpp"
+#include "common/catalog_name.hpp"
 #include "common/fight.hpp"
 #include "common/fixed_list.hpp"
 #include "common/open_place.hpp"
 #include "common/people.hpp"
+#include "common/saved_model.hpp"
 #include "common/spawned.hpp"
 #include "weapon/weapon.hpp"
 
@@ -39,9 +43,11 @@ bool holdFire;
 int32_t chaseDistance;
 int32_t formation;
 int32_t spacing;
-uint64_t model;
-bool randomLook;
-int32_t chosen; /* the guard to delete, from 1 */
+const CatalogEntry *model; /* of new guards, or nullptr for a random one each time */
+uint32_t savedModel[2];
+bool randomOutfits;
+int32_t chosen;                                                       /* the guard to delete, from 1 */
+IntRange chosenRange = {.min = 1, .max = 1, .step = 1, .initial = 1}; /* to the last one there is */
 
 Spawned<Person, mostGuards> guards;
 int32_t wanted; /* still to come */
@@ -69,18 +75,18 @@ int32_t crewOf(const Person &person) {
 void appeared(const Person &guard) {
     if (guard) {
         addGuard(guard);
+        if (randomOutfits) {
+            dressRandomly(guard);
+        }
     } else {
         wanted = 0;
-        showHelp("The bodyguard did not load. Try again.");
+        showProblem("The bodyguard did not load. Try again.");
     }
 }
 
 uint64_t nextModel() {
     constexpr int32_t armedGroups = 3; /* the police, emergency services and gangs */
-    if (randomLook) {
-        return randomModel(peopleGroups[peopleGroup::police + randomBelow(armedGroups)]);
-    }
-    return model != 0 ? model : randomModel(peopleGroups[0]);
+    return model ? model->id : randomModel(peopleGroups[peopleGroup::police + randomBelow(armedGroups)]);
 }
 
 void spawnNext() {
@@ -240,6 +246,25 @@ void walkAlong() {
     }
 }
 
+void writeChosen(TextWriter &out, const Item & /*item*/) {
+    if (guards.isEmpty()) {
+        out.write("None");
+    } else {
+        out.write("{1} of {2}", chosen, chosenRange.max);
+    }
+}
+
+/* An arrow shows the player who is about to go. */
+void updateChosen() {
+    chosenRange.max = guards.isEmpty() ? 1 : guards.size();
+    chosen = clamp(chosen, 1, chosenRange.max);
+    constexpr int32_t rowsAboutOne = 2; /* the first ones of the page */
+    const Item *const selected = selectedItem();
+    if (selected && isOneOf(*selected, {removeGuardRows.begin(), rowsAboutOne}) && !guards.isEmpty()) {
+        showArrow(guards[chosen - 1]);
+    }
+}
+
 void frame() {
     constexpr uint32_t placeFrames = 15;
     constexpr uint32_t thinkFrames = 30;
@@ -253,6 +278,7 @@ void frame() {
         fightLeft -= frameSeconds();
     }
     guards.forgetGone();
+    updateChosen();
     if (guards.isEmpty()) {
         return;
     }
@@ -287,7 +313,7 @@ void changeFollowing() {
 void giveWeapon() {
     guards.forgetGone();
     if (guards.isEmpty() || guardWeapon() == Weapon::None) {
-        showHelp("Choose a weapon and spawn a bodyguard first.");
+        showProblem("Choose a weapon and get a bodyguard first.");
     }
     eachGuard([](const Person &guard) { arming.give(guard, guardWeapon()); });
 }
@@ -304,21 +330,21 @@ void reviveNear() {
         }
     });
     if (!any) {
-        showHelp("There is nobody dead next to you.");
+        showProblem("There is nobody dead next to you.");
     }
 }
 
 void deleteOne() {
     guards.forgetGone();
     if (!guards.remove(chosen - 1)) {
-        showHelp("There is no bodyguard with that number.");
+        showProblem("There is no bodyguard with that number.");
     }
 }
 
 void deleteAll() {
     wanted = 0;
     if (!guards.removeAll()) {
-        showHelp("There are no bodyguards.");
+        showProblem("There are no bodyguards.");
     }
 }
 
@@ -358,7 +384,7 @@ void sendAway() {
     }
     forgetOrders();
     if (people.isEmpty()) {
-        showHelp("Nobody follows you.");
+        showProblem("Nobody follows you.");
     }
 }
 
@@ -368,7 +394,7 @@ void deleteCompanions() {
         person.remove();
     }
     if (people.isEmpty()) {
-        showHelp("Nobody follows you.");
+        showProblem("Nobody follows you.");
     }
 }
 
@@ -378,7 +404,7 @@ void takeAlong() {
     vehicle = Player::current().vehicle();
     guards.forgetGone();
     if (!vehicle || guards.isEmpty()) {
-        showHelp("Get in a vehicle and spawn a bodyguard first.");
+        showProblem("Get in a vehicle and get a bodyguard first.");
         return;
     }
     eachGuard([](const Person &guard) {
@@ -398,6 +424,7 @@ void killAll() {
 }
 
 void reset() {
+    model = entryIn(peopleGroups, modelAt(savedModel, 0));
     guards.forgetAll();
     wanted = 0;
     chosen = 1;
@@ -411,46 +438,100 @@ void reset() {
 constexpr IntRange amountRange = {.min = 1, .max = mostGuards, .step = 1, .initial = 1};
 constexpr IntRange chaseRange = {.min = 10, .max = 150, .step = 10, .initial = 60};
 constexpr IntRange spacingRange = {.min = 1, .max = 8, .step = 1, .initial = 2};
-constexpr IntRange chosenRange = {.min = 1, .max = mostGuards, .step = 1, .initial = 1};
+
+LastUsed lastModels;
 
 const Setting settings[] = {
-    {"guard_count", amount, amountRange},     {"guard_chase", chaseDistance, chaseRange},
-    {"guard_weapon", weapon, weaponNames, 1}, {"guard_invincible", invincible, true},
-    {"guard_attack", attackTarget, true},     {"guard_follow", following, true},
-    {"guard_hold_fire", holdFire, false},     {"guard_formation", formation, formationNames, 0},
-    {"guard_spacing", spacing, spacingRange}, {"guard_targets", targets, targetNames, 0},
+    {"last_guards", lastModels.numbers()},
+    {"guard_count", amount, amountRange},
+    {"guard_chase", chaseDistance, chaseRange},
+    {"guard_weapon", weapon, weaponNames, 1},
+    {"guard_invincible", invincible, true},
+    {"guard_attack", attackTarget, true},
+    {"guard_follow", following, true},
+    {"guard_hold_fire", holdFire, false},
+    {"guard_formation", formation, formationNames, 0},
+    {"guard_spacing", spacing, spacingRange},
+    {"guard_targets", targets, targetNames, 0},
+    {"guard_model", savedModel},
+    {"guard_random_outfit", randomOutfits, false},
 };
-
-void chooseModel(const CatalogEntry &entry) {
-    model = entry.id;
-    randomLook = false;
-    showHelp(entry.name);
-}
 
 extern Page modelPage;
 
+void chooseModel(const CatalogEntry &entry) {
+    lastModels.add(entry);
+    model = &entry;
+    putModel(savedModel, 0, entry.id);
+    showHelp(Name{personName(entry.id)});
+    closePage(modelPage);
+}
+
+void chooseRandomModel() {
+    model = nullptr;
+    putModel(savedModel, 0, 0);
+    showHelp("Random");
+    closePage(modelPage);
+}
+
+void writeModel(TextWriter &out) {
+    out.append(model ? RowText(Name{personName(model->id)}) : "Random");
+}
+
 void openModels(const Page & /*page*/) {
+    static constexpr Item random = Action("Random", chooseRandomModel)
+                                       .foundBy("everyone different")
+                                       .about("Each new guard is somebody else: police, emergency services or gangs");
     static Catalog models;
-    models = {.groups = peopleGroups, .choose = chooseModel, .gameNameOf = guideNameOf};
+    models = {
+        .groups = peopleGroups,
+        .choose = chooseModel,
+        .above = &random,
+        .areNames = true,
+        .lastUsed = &lastModels,
+        .gameNameOf = guideNameOf,
+    };
     models.open(modelPage);
 }
 
-Page modelPage = {.title = "Pick model", .opened = openModels, .keepsRows = true};
+Page modelPage = {.title = "Who they are", .opened = openModels, .keepsRows = true};
 
 constexpr const OffsetId *removeNeeds = needs<Entity::removeNeeds>;
 constexpr auto companionNeeds = listOf<nearbyNeeds, menu::addresses::crewMember>;
 
-constexpr Item items[] = {
-    Action("Spawn bodyguard(s)", [] { wanted = amount; })
-        .needs(needs<personNeeds, fightNeeds, Person::followNeeds, natives::pedAccuracy>)
-        .about("As many as Count says; up to 16 at the same time"),
-    Number("Count", amount, amountRange),
-    Section("Model"),
-    Submenu("Pick model", modelPage).about("Switches Random look per guard off"),
-    Toggle("Random look per guard", randomLook),
-    Section("Behaviour"),
-    Toggle("Invincible", invincible).onChange(changeInvincible).needs(needs<Entity::invincibleNeeds>),
-    Toggle("Follow me", following).onChange(changeFollowing).needs(needs<Person::followNeeds>),
+constexpr Item followerItems[] = {
+    Action("Send everybody away", sendAway)
+        .needs(needs<companionNeeds, Person::followNeeds, menu::natives::pedWander>)
+        .about("They walk off and are normal people again; not those of a mission"),
+    Action("Remove everybody who follows me", deleteCompanions)
+        .foundBy("delete")
+        .needs(needs<companionNeeds, Entity::removeNeeds>)
+        .about("They are gone at once; not those of a mission"),
+};
+
+constexpr Item spawnGuardItems[] = {
+    Action("Get bodyguards", [] { wanted = amount; })
+        .foundBy("spawn")
+        .needs(needs<newGuardNeeds>)
+        .about("As many as How many says; up to 50 at the same time"),
+    Number("How many", amount, amountRange).about("How many come when you press Get bodyguards"),
+    Submenu("Who they are", modelPage)
+        .shows(writeModel)
+        .about("The character that new guards are, or a random one each time"),
+    Toggle("Random clothes", randomOutfits)
+        .needs(needs<outfitNeeds>)
+        .about("New guards wear any of the everyday clothes of their character"),
+};
+
+constexpr Item guardBehaviourItems[] = {
+    Toggle("Invincible", invincible)
+        .onChange(changeInvincible)
+        .needs(needs<Entity::invincibleNeeds>)
+        .about("Nothing hurts your bodyguards"),
+    Toggle("Follow me", following)
+        .onChange(changeFollowing)
+        .needs(needs<Person::followNeeds>)
+        .about("They walk with you; otherwise they stay where they are"),
     Choice("They attack", targets, targetNames)
         .needs(needs<fightNeeds, friendNeeds, nearbyNeeds>)
         .about("Whom they attack within 40 m, without being told"),
@@ -460,40 +541,43 @@ constexpr Item items[] = {
     Toggle("Hold fire until I shoot", holdFire)
         .needs(needs<menu::natives::pedShooting>)
         .about("They stop again 10 seconds after your last shot"),
-    Number("Max chase distance (m)", chaseDistance, chaseRange)
+    Number("Stay within", chaseDistance, chaseRange, " m")
         .about("They come back when they are further away from you than this"),
-    Choice("Formation", formation, formationNames).needs(needs<formationNeeds>),
-    Number("Spacing (m)", spacing, spacingRange).about("For Formation: the distance between them"),
-    Section("Equipment"),
-    Choice("Weapon", weapon, weaponNames).about("For new guards; the row below gives it to those you have"),
-    Action("Give weapon to guards", giveWeapon).needs(needs<Inventory::weaponNeeds>),
-    Submenu("Clothes and guns", guardLooksPage),
-    Submenu("Adult", bodyguardAdultPage).icon(icons::person),
-    Section("Vehicles"),
-    Submenu("Convoy", convoyPage),
-    Submenu("Chauffeur", chauffeurPage),
-    Action("Put guards in my car", takeAlong)
-        .needs(needs<Person::enterNeeds, Vehicle::seatNeeds>)
-        .about("They take the free seats at once"),
-    Section("Other actions"),
-    Submenu("Companions", companionsPage),
-    Submenu("Other peds", otherPedsPage),
-    Submenu("Player actions", playerActionsPage),
-    Action("Revive dead ped next to me", reviveNear)
+    Choice("Formation", formation, formationNames).needs(needs<formationNeeds>).about("How they walk with you"),
+    Number("Space between them", spacing, spacingRange, " m")
+        .partOf([] { return formation != 0; })
+        .about("For the formation: how far they walk from each other"),
+};
+
+constexpr Item reviveItems[] = {
+    Action("Revive the dead next to me", reviveNear)
+        .foundBy("ped")
         .needs(needs<Person::reviveNeeds, nearbyNeeds>)
         .about("Everybody dead within 5 m"),
-    Section("Manage guards"),
-    Action("Delete all bodyguards", deleteAll).needs(removeNeeds),
-    Number("Guard to delete", chosen, chosenRange).about("1 is the first one you spawned"),
-    Action("Delete this guard", deleteOne).needs(removeNeeds),
-    Action("Kill all bodyguards", killAll).needs(needs<Person::healthNeeds>),
-    Section("Everybody who follows me"),
-    Action("Send away", sendAway)
-        .needs(needs<companionNeeds, Person::followNeeds, menu::natives::pedWander>)
-        .about("They walk off and are normal people again; not those of a mission"),
-    Action("Delete", deleteCompanions)
-        .needs(needs<companionNeeds, Entity::removeNeeds>)
-        .about("Everybody who follows you; not those of a mission"),
+};
+
+constexpr Item guardWeaponItems[] = {
+    Choice("Weapon", weapon, weaponNames).about("For new guards; the row below gives it to those you have"),
+    Action("Give weapon to guards", giveWeapon)
+        .needs(needs<Inventory::weaponNeeds>)
+        .about("They get the weapon chosen above"),
+};
+
+constexpr Item removeGuardItems[] = {
+    Number("Which guard", chosen, chosenRange)
+        .shows(writeChosen)
+        .about("The one with the arrow; 1 is the first one you got"),
+    Action("Remove this guard", deleteOne).foundBy("delete").needs(removeNeeds).about("The one with the arrow"),
+    Action("Remove all bodyguards", deleteAll).foundBy("delete").needs(removeNeeds).about("They are gone at once"),
+    Action("Kill all bodyguards", killAll)
+        .needs(needs<Person::healthNeeds>)
+        .about("They fall down dead and stay there"),
+};
+
+constexpr Item guardsInMyCarItems[] = {
+    Action("Put guards in my vehicle", takeAlong)
+        .needs(needs<Person::enterNeeds, Vehicle::seatNeeds>)
+        .about("They take the free seats at once"),
 };
 
 } // namespace
@@ -507,6 +591,16 @@ void eachGuard(void (*visit)(const Person &guard)) {
     for (const Person &guard : guards) {
         visit(guard);
     }
+}
+
+int32_t guardCount() {
+    guards.forgetGone();
+    return guards.size();
+}
+
+int32_t bringGuards(int32_t total) {
+    wanted = clamp(total - guardCount(), 0, mostGuards);
+    return wanted;
 }
 
 void addGuard(const Person &person) {
@@ -541,6 +635,22 @@ bool areGuardsFighting() {
     return isFighting;
 }
 
-const Feature bodyguardFeature = {.settings = settings, .init = reset, .frame = frame};
+const Feature bodyguardFeature = {
+    .settings = settings,
+    .init = reset,
+    .frame = frame,
+    .stop =
+        [] {
+            wanted = 0;
+            guards.removeAll();
+            return true;
+        },
+};
 
-const Page bodyguardPage = {.title = "Bodyguard Menu", .items = items};
+const Rows followerRows = followerItems;
+const Rows spawnGuardRows = spawnGuardItems;
+const Rows guardBehaviourRows = guardBehaviourItems;
+const Rows reviveRows = reviveItems;
+const Rows guardWeaponRows = guardWeaponItems;
+const Rows removeGuardRows = removeGuardItems;
+const Rows guardsInMyCarRows = guardsInMyCarItems;

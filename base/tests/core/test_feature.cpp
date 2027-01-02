@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "core/arabic.hpp"
 #include "fake_gfx.hpp"
 #include "game.hpp"
 #include "menu.hpp"
@@ -13,7 +14,9 @@ constexpr TextBox box = {.x = 10.0F, .y = 20.0F, .width = 300.0F, .height = 50.0
 
 TEST(hooksFollowTheGame) {
     test::inits = 0;
+    test::prepares = 0;
     test::start();
+    CHECK_EQUAL(test::prepares, 1);
     CHECK_EQUAL(test::inits, 0); /* only on the script thread, so with the first tick */
     test::frames(2);
     CHECK_EQUAL(test::inits, 1);
@@ -43,7 +46,45 @@ TEST(overlayTextLastsOneFrame) {
     CHECK(test::shows(" &amp; more</font></p>"));
     test::onFrame = nullptr;
     test::frame();
-    CHECK_EQUAL(fakeGfx.text, "");
+    CHECK(!test::shows(" &amp; more</font></p>"));
+}
+
+TEST(asianLettersGetAFontThatHasThem) {
+    static TextSpan span;
+    test::start();
+    test::onFrame = [] { showOverlayText(box, List<const TextSpan>(&span, 1)); };
+    const auto isShownIn = [](const char *text, TextFont font, const char *face) {
+        span = {.text = text, .size = 20, .color = 0xFFFFFF, .font = font};
+        test::frame();
+        return test::shows((std::string("face=\"") + face + "\"").c_str());
+    };
+    CHECK(isShownIn("日本", TextFont::Condensed, "$font11"));
+    CHECK(isShownIn("Ab カ", TextFont::Headline, "$font11"));
+    CHECK(isShownIn("한국", TextFont::Handwriting, "$font11"));
+    CHECK(isShownIn("日本", TextFont::Bold, "$font13"));
+    CHECK(isShownIn("Été – łódź", TextFont::Condensed, "$font30"));
+    CHECK(isShownIn("Жизнь", TextFont::Condensed, "$font30"));
+    /* Arabic is drawn by the menu itself as a picture: no game font has it for text fields. */
+    span = {.text = "العربية المصرية", .size = 20, .color = 0xFFFFFF, .font = TextFont::Condensed};
+    test::frame();
+    CHECK(!test::shows("العربية"));
+    CHECK(fakeGfx.url.find("img://0/186938") != std::string::npos);
+}
+
+TEST(arabicTranslationKeepsPlainLetters) {
+    char output[256];
+    TextWriter writer(output, sizeof output);
+    writeArabicForDisplay(writer, "Settings");
+    CHECK(hasArabicLetters(output));
+    CHECK(!sameText(output, "Settings"));
+    /* Plain letters only: the game's font has no presentation forms and showed them as boxes. */
+    for (const unsigned char *at = reinterpret_cast<const unsigned char *>(output); *at; at++) {
+        CHECK(!(*at == 0xEF && at[1] >= 0xB0)); /* U+FE70..U+FEFF */
+    }
+    char plain[256];
+    TextWriter shaped(plain, sizeof plain);
+    writeArabicShapedForDisplay(shaped, "العربية المصرية");
+    CHECK(sameText(plain, "العربية المصرية"));
 }
 
 TEST(overlayHasLimits) {

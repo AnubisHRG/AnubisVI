@@ -25,6 +25,18 @@ TEST(findsTheSpecialWeapons) {
     CHECK(nameOf(found[1]) == nullptr);
 }
 
+TEST(findsWhatTheShopSells) {
+    test::startWithoutHud();
+    CHECK(!shopVariantOf(Weapon::KloseK17));
+    FakeVariants fake;
+    fake.add(5, Weapon::KloseK17, "Klose K17 Night Hawk");
+    fake.addOrdinary(10, Weapon::KloseK17);
+    CHECK_EQUAL(shopVariantOf(Weapon::KloseK17).id, 10);
+    CHECK(!shopVariantOf(Weapon::Basketball));
+    fake.unloadLast();
+    CHECK(!shopVariantOf(Weapon::KloseK17));
+}
+
 TEST(keepsToTheRoomForSpecialWeapons) {
     test::startWithoutHud();
     FakeVariants fake;

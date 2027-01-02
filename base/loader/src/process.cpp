@@ -241,6 +241,60 @@ bool Process::patchOpened(uint64_t address, Bytes bytes) const {
     return isWritten;
 }
 
+bool Process::protectRange(uint64_t address, size_t size, int protection, int &oldProtection) const {
+    const uint64_t page = address / remote::pageSize * remote::pageSize;
+    const size_t whole = remote::wholePages(size + (address - page));
+    oldProtection = PROT_READ | PROT_EXEC;
+    for (const MemoryRange &range : memory()) {
+        if (address >= range.start && address < range.end) {
+            oldProtection = range.protection;
+            break;
+        }
+    }
+    const auto holdsProtection = [&](int wanted) {
+        if ((wanted & PROT_WRITE) == 0) {
+            return true; /* restore: best effort below, nothing to verify against */
+        }
+        for (const MemoryRange &range : memory()) {
+            if (address >= range.start && address < range.end) {
+                return (range.protection & PROT_WRITE) != 0;
+            }
+        }
+        return (kernel_get_vmem_protection(id_, static_cast<intptr_t>(page), 1) & PROT_WRITE) != 0;
+    };
+    /* 1: kernel vmem protection per 4K page, keeping the other bits. */
+    bool done = true;
+    for (uint64_t at = page; at < page + whole && done; at += pageSize) {
+        const auto atPage = static_cast<intptr_t>(at);
+        const int was = kernel_get_vmem_protection(id_, atPage, 1);
+        done = was >= 0 && kernel_set_vmem_protection(id_, atPage, pageSize, protection) == 0;
+    }
+    if (done && holdsProtection(protection)) {
+        return true;
+    }
+    /* 2: kstuff remote mprotect in the game, then kernel mprotect. */
+    if (remote::protect(id_, page, whole, protection) && holdsProtection(protection)) {
+        return true;
+    }
+    if (kernel_mprotect(id_, static_cast<intptr_t>(page), whole, protection) == 0 &&
+        holdsProtection(protection)) {
+        return true;
+    }
+    /* 3: writable without execute (W^X): the mod writes, then restores. */
+    if ((protection & PROT_EXEC) != 0 && (protection & PROT_WRITE) != 0) {
+        const int writable = protection & ~PROT_EXEC;
+        if (remote::protect(id_, page, whole, writable) && holdsProtection(writable)) {
+            return true;
+        }
+        if (kernel_mprotect(id_, static_cast<intptr_t>(page), whole, writable) == 0 &&
+            holdsProtection(writable)) {
+            return true;
+        }
+    }
+    log("write: could not give ", Hex{page}, " protection ", protection, " (hidden code?)");
+    return false;
+}
+
 /* The call can fail while the game changes its own memory, so it gets a few tries. */
 bool Process::makeExecutable(uint64_t address, size_t size) const {
     constexpr int mostTries = 20;
@@ -290,6 +344,26 @@ bool Process::makeRunnable(uint64_t address, size_t size) const {
         return false;
     }
     return kernel_mprotect(id_, static_cast<intptr_t>(address), size, runnable) == 0 && isOwnMapping(runnable);
+}
+
+bool Process::makeWritableExecutable(uint64_t address, size_t size) const {
+    constexpr int writable = PROT_READ | PROT_WRITE | PROT_EXEC;
+    size = remote::wholePages(size);
+    const auto isOwnMapping = [&](int protection) {
+        const std::vector<MemoryRange> all = memory();
+        const auto range = std::ranges::find(all, address, &MemoryRange::start);
+        return range != all.end() && range->end == address + size && range->protection == protection;
+    };
+    if (!remote::protect(id_, address, size, PROT_READ) || !isOwnMapping(PROT_READ)) {
+        log("write: the pages at ", Hex{address}, " have no mapping of their own");
+        return false;
+    }
+    const bool done = kernel_mprotect(id_, static_cast<intptr_t>(address), size, writable) == 0 &&
+                      isOwnMapping(writable);
+    if (!done) {
+        log("write: the pages at ", Hex{address}, " cannot be writable and runnable at once");
+    }
+    return done;
 }
 
 uint64_t Process::systemFunction(const char *name) const {

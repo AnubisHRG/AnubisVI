@@ -22,8 +22,9 @@ struct Registers {
  *
  *     noFall.install();
  *
- * It stays in place until the game closes, so the routine has to do nothing while its option is off. It runs in the
- * middle of the game's work, on any of its threads: read and write memory there, but call no function of the game.
+ * It stays in place until the game closes or another build of the menu takes over, so the routine has to do nothing
+ * while its option is off. It runs in the middle of the game's work, on any of its threads: read and write memory
+ * there, but call no function of the game.
  */
 class CodeHook {
   public:

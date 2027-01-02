@@ -78,12 +78,21 @@ class Process {
 
     [[nodiscard]] bool write(uint64_t address, Bytes bytes) const;
 
+    [[nodiscard]] bool holds(uint64_t address, Bytes bytes) const;
+
     /* Reads the bytes back to see that they arrived. */
     [[nodiscard]] bool writeVerified(uint64_t address, Bytes bytes) const;
 
     /* Changes a few bytes of the game's code or data, and checks that they arrived. Code pages cannot
      * be written as they are, so their protection is opened for the write if need be. */
     [[nodiscard]] bool patch(uint64_t address, Bytes bytes) const;
+
+    /* tv31: open (or restore) whole pages at address..address+size to a
+     * POSIX protection, for a PC mod's VirtualProtect on game code. Tries
+     * the kernel vmem protection, kstuff remote mprotect and kernel
+     * mprotect, verifying the result; oldProtection gets what was there.
+     * False when the console keeps the pages as they are (hidden code). */
+    [[nodiscard]] bool protectRange(uint64_t address, size_t size, int protection, int &oldProtection) const;
 
     /* Memory from mmap can be written but not run. This allows both. */
     [[nodiscard]] bool makeExecutable(uint64_t address, size_t size) const;
@@ -94,11 +103,14 @@ class Process {
     /* The same: lets whole pages of new memory be run, but no longer written. */
     [[nodiscard]] bool makeRunnable(uint64_t address, size_t size) const;
 
+    /* The same, but the pages stay writable too: a PC mod's image holds its variables
+     * next to its code. False when the console will not allow both at once. */
+    [[nodiscard]] bool makeWritableExecutable(uint64_t address, size_t size) const;
+
     /* A function of the system's own library, or 0. */
     [[nodiscard]] uint64_t systemFunction(const char *name) const;
 
   private:
-    [[nodiscard]] bool holds(uint64_t address, Bytes bytes) const;
     [[nodiscard]] bool patchOpened(uint64_t address, Bytes bytes) const;
     [[nodiscard]] uint8_t *findShared(uint64_t address, size_t size) const;
 

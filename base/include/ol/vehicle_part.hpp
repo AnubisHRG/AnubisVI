@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ol/hash.hpp"
+#include "ol/menu.hpp"
 #include "ol/types.hpp"
 
 /* The parts of vehicles, as a garage sells them. Vehicle::fit() puts one on. */
@@ -170,5 +171,13 @@ List<VehiclePart> partsIn(List<const PartSlot> slots, List<VehiclePart> room);
 /* In the player's language when the game has it, or else in English, or nullptr: many parts have no name. Do not keep
  * it, like any gameText. */
 const char *nameOf(const VehiclePart &part);
+
+/* The color that the game shows for it in a shop, or noColor: only paints, tints, lights and the like have one, and
+ * patterns do not. */
+uint32_t colorOf(const VehiclePart &part);
+
+/* The picture that the game shows for it in a shop. Rims, liveries, tyres and plates have one, most others have
+ * none. */
+Texture pictureOf(const VehiclePart &part);
 
 } // namespace ol

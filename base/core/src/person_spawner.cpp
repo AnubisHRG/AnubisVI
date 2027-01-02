@@ -4,65 +4,19 @@
 #include "core/spawn.hpp"
 #include "ol/game.hpp"
 #include "ol/memory.hpp"
+#include "ol/model.hpp"
 
 namespace ol {
 
 namespace {
 
 constexpr uint32_t waitFrames = 300;
-constexpr uint32_t noModel = 0x3fffff;
 
 using detail::PersonOptions;
-
-/* The list of models is a hash table. */
-struct ModelBucket {
-    uint32_t unknown1;
-    uint32_t count;
-    uintptr_t models;
-    uint8_t unknown2[8];
-    uintptr_t places;
-    uint32_t unknown3;
-    uint32_t removedCount;
-    uintptr_t removed;
-    uint8_t unknown4[0x28];
-};
-
-static_assert(offsetof(ModelBucket, places) == 0x18, "the list of models must match the game");
-static_assert(sizeof(ModelBucket) == 0x58, "the list of models must match the game");
 
 using CreatePerson = uintptr_t(const PersonOptions *options);
 using AddPerson = void(uintptr_t object, uint32_t room, bool, uintptr_t parent, int32_t, int32_t slot, bool, bool,
                        bool);
-
-/* Whether a list of places has this one. */
-bool isListed(uintptr_t places, uint32_t count, uint32_t place) {
-    for (uint32_t i = 0; places && i < count; i++) {
-        if ((memory::read<uint32_t>(places + (i * sizeof place)) & noModel) == place) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* The place of a model in the game's list, or 0. */
-uint32_t findModel(uint64_t model) {
-    const uintptr_t table = addresses::modelTable.get();
-    const auto buckets = memory::read<uint32_t>(table);
-    if (buckets == 0) {
-        return 0;
-    }
-    const auto bucket = memory::read<ModelBucket>(table + 4 + ((model % buckets) * sizeof(ModelBucket)));
-    for (uint32_t i = 0; i < bucket.count; i++) {
-        if (memory::read<uint64_t>(bucket.models + (i * sizeof model)) != model) {
-            continue;
-        }
-        const uint32_t place = memory::read<uint32_t>(bucket.places + (i * sizeof place)) & noModel;
-        if (place != noModel) {
-            return isListed(bucket.removed, bucket.removedCount, place) ? 0 : place;
-        }
-    }
-    return 0;
-}
 
 /* Makes one person at a time. */
 class PersonSpawner {
@@ -74,7 +28,7 @@ class PersonSpawner {
         request_ = request;
         ready_ = ready;
         step_ = Step::LoadingModel;
-        started_ = frameNumber();
+        started_ = pacedFrames();
         requestModel(request.model);
         return true;
     }
@@ -83,7 +37,7 @@ class PersonSpawner {
         if (step_ == Step::Idle) {
             return;
         }
-        if (frameNumber() - started_ > waitFrames) {
+        if (pacedFrames() - started_ > waitFrames) {
             finish(Person());
         } else if (step_ == Step::LoadingModel && isModelLoaded(request_.model)) {
             outfit_ = Outfit::startLoading(request_.model, 0);
@@ -99,17 +53,29 @@ class PersonSpawner {
 
     void reset() { step_ = Step::Idle; }
 
+    [[nodiscard]] bool isBusy() const { return step_ != Step::Idle; }
+
+    void stop() {
+        if (step_ != Step::Idle) {
+            release();
+        }
+    }
+
   private:
     enum class Step : uint8_t { Idle, LoadingModel, LoadingOutfit };
 
     [[nodiscard]] Person create() const;
 
-    void finish(const Person &person) {
+    void release() {
         if (step_ == Step::LoadingOutfit) {
             outfit_.release();
         }
         releaseModel(request_.model);
         step_ = Step::Idle;
+    }
+
+    void finish(const Person &person) {
+        release();
         rememberMade(person);
         ready_(person);
     }
@@ -125,7 +91,7 @@ Person PersonSpawner::create() const {
     alignas(32) static PersonOptions options;
     auto *const make = addresses::personCreate.function<CreatePerson>();
     auto *const add = addresses::personAdd.function<AddPerson>();
-    const uint32_t model = findModel(request_.model);
+    const uint32_t model = detail::modelPlace(request_.model);
     if (!make || !add || model == 0) {
         return {};
     }
@@ -169,8 +135,16 @@ void updatePersonSpawning() {
     spawner.update();
 }
 
+bool isPersonSpawning() {
+    return spawner.isBusy();
+}
+
 void resetPersonSpawning() {
     spawner.reset();
+}
+
+void stopPersonSpawning() {
+    spawner.stop();
 }
 
 } // namespace ol

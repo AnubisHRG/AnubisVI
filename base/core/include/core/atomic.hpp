@@ -30,6 +30,8 @@ template <typename T> class Atomic {
 
     T fetchOr(T bits) { return __atomic_fetch_or(&value_, bits, __ATOMIC_ACQ_REL); }
 
+    T fetchAdd(T add) { return __atomic_fetch_add(&value_, add, __ATOMIC_ACQ_REL); }
+
     /* Changes it only when it still has the expected value. */
     bool replace(T expected, T value) {
         return __atomic_compare_exchange(&value_, &expected, &value, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);

@@ -5,10 +5,12 @@
 
 #include "core/image_abi.hpp"
 #include "core/render.hpp"
+#include "core/themes.hpp"
 #include "core/view.hpp"
 #include "ol/gfx.hpp"
 #include "ol/ol.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 using namespace ol;
@@ -25,7 +27,8 @@ FakeMovie makeHud(uint32_t children = 10) {
 void show(const Page &page, int32_t visibleRows = 8) {
     Navigation navigation(page, visibleRows, test::openCombo);
     navigation.update(nextInput({}, test::openCombo, test::openCombo, {}, {}));
-    publishView(navigation, config.theme);
+    resetMovement();
+    publishView(navigation, config.theme, updateMovement(navigation, config.theme, 1.0F));
 }
 
 const ViewRow &shownRow(int32_t index) {
@@ -113,6 +116,27 @@ TEST(aFeatureUsesTheShapesOfTheGame) {
     test::onHudGone = nullptr;
 }
 
+TEST(aFeatureDrawsBehindTheMenu) {
+    test::startWithoutHud();
+    const auto behindMenu = [] { return fakeGfx.objects[0].children.front(); };
+    test::onRender = [] {
+        opened.shape.releaseShape();
+        CHECK(opened.shape.create(opened.root));
+        CHECK(gfx::addBehindMenu(opened.shape));
+    };
+    test::onHudGone = [] { opened.shape.forgetShape(); };
+    FakeMovie hud = makeHud();
+    hud.render(settle + 2);
+    CHECK(fakeGfx.objects[0].children.size() > 1); /* the menu is in front of it */
+    CHECK(!fakeGfx.objects[behindMenu()].children.empty());
+    test::onRender = [] { gfx::removeBehindMenu(opened.shape); };
+    const size_t drawings = fakeGfx.objects[behindMenu()].children.size();
+    hud.render(1);
+    CHECK_EQUAL(fakeGfx.objects[behindMenu()].children.size(), drawings - 1);
+    test::onRender = nullptr;
+    test::onHudGone = nullptr;
+}
+
 TEST(rebuildsAfterAReload) {
     test::startWithoutHud();
     FakeMovie hud = makeHud();
@@ -184,7 +208,7 @@ TEST(showsTheMenuOnlyWithItsImages) {
     fakeGfx.imageWidth = 0.0;
     FakeMovie hud = makeHud();
     hud.render(settle + 40);
-    CHECK_EQUAL(fakeGfx.loaders, 5 + (4 * mostRows));
+    CHECK_EQUAL(fakeGfx.loaders, 4 + (4 * mostRows)); /* two headers, the scene, that of the card, and the icons */
     CHECK(fakeGfx.loads >= 3);
     CHECK(!isRenderReady());
     test::frame();
@@ -206,6 +230,24 @@ TEST(showsTheMenuOnlyWithItsImages) {
     CHECK_EQUAL(fakeGfx.loads, loads);
 }
 
+TEST(anImageIsNeverScaledToNothing) {
+    test::startWithoutHud();
+    FakeMovie hud = makeHud();
+    hud.render(settle);
+    gfx::Object root;
+    gfx::Image image;
+    CHECK(root.create("flash.display.Sprite") && image.create(root));
+    image.show("img://0/1");
+    image.poll();
+    image.poll();
+    CHECK(image.isLoaded());
+    image.place({.width = 800.0F, .height = 200.0F});
+    const int32_t resizes = fakeGfx.loaderResizes;
+    image.place({.width = 800.0F, .height = 0.0F});
+    CHECK_EQUAL(fakeGfx.loaderResizes, resizes);
+    CHECK_EQUAL(image.object().number("height"), 200.0);
+}
+
 TEST(reloadsAnIconOnlyWhenItChanges) {
     static constexpr Item first[] = {Info("A", nullptr).icon(0x030615b8)};
     static constexpr Item second[] = {Info("B", nullptr).icon(0xd337c4a6)};
@@ -216,13 +258,13 @@ TEST(reloadsAnIconOnlyWhenItChanges) {
     FakeMovie hud = makeHud();
     hud.render(ready + 15);
     CHECK_EQUAL(fakeGfx.url, "img://7862371198674901435/50730424");
-    CHECK_EQUAL(fakeGfx.loads, 6); /* the headers and footers of both panels, the scene and the icon */
+    CHECK_EQUAL(fakeGfx.loads, 3); /* the header, the scene and the icon */
     CHECK_EQUAL(fakeGfx.unloads, 0);
 
     show(secondPage);
     hud.render(20);
     CHECK_EQUAL(fakeGfx.url, "img://7862371198674901435/-751319898");
-    CHECK_EQUAL(fakeGfx.loads, 7);
+    CHECK_EQUAL(fakeGfx.loads, 4);
     CHECK_EQUAL(fakeGfx.unloads, 1);
 }
 
@@ -235,14 +277,14 @@ TEST(anIconCanHaveAColor) {
     show(coloredPage);
     FakeMovie hud = makeHud();
     hud.render(ready + 1);
-    CHECK_EQUAL(fakeGfx.tint[0], 1.0);
-    CHECK_EQUAL(fakeGfx.tint[1], 0.0);
-    CHECK_EQUAL(fakeGfx.tint[2], 0.2);
+    CHECK_EQUAL(fakeGfx.tint[0].white(), 1.0);
+    CHECK_EQUAL(fakeGfx.tint[1].white(), 0.0);
+    CHECK_EQUAL(fakeGfx.tint[2].white(), 0.2);
 
     show(plainPage);
     hud.render(1);
-    CHECK_EQUAL(fakeGfx.tint[1], 1.0);
-    CHECK_EQUAL(fakeGfx.tint[2], 1.0);
+    CHECK_EQUAL(fakeGfx.tint[1].white(), 1.0);
+    CHECK_EQUAL(fakeGfx.tint[2].white(), 1.0);
 }
 
 TEST(anIconCanHaveAnotherBehindIt) {
@@ -252,7 +294,7 @@ TEST(anIconCanHaveAnotherBehindIt) {
     show(page);
     FakeMovie hud = makeHud();
     hud.render(ready + 15);
-    CHECK_EQUAL(fakeGfx.loads, 7); /* the headers and footers of both panels, the scene and both icons */
+    CHECK_EQUAL(fakeGfx.loads, 4); /* the header, the scene and both icons */
 }
 
 TEST(aChoiceCanHaveAnIconForEachName) {
@@ -309,6 +351,29 @@ TEST(rowsShowTheirControls) {
     CHECK_EQUAL(shownRow(6).choices, 0);
 }
 
+TEST(aSwitchForSeveralStandsInTheMiddleWhileSomeAreOn) {
+    static bool first;
+    static bool second;
+    static constexpr bool *const both[] = {&first, &second};
+    static constexpr Item items[] = {ToggleGroup("Both", both)};
+    static constexpr Page page = {.title = "Controls", .items = items};
+    test::startWithoutHud();
+    show(page);
+    CHECK_EQUAL(shownRow(0).control, Control::Switch);
+    CHECK_EQUAL(shownRow(0).fill, 0.0F);
+    CHECK_EQUAL(shownRow(0).value, "");
+    second = true;
+    show(page);
+    CHECK(!shownRow(0).on);
+    CHECK_EQUAL(shownRow(0).fill, 0.5F);
+    CHECK_EQUAL(shownRow(0).value, "Partial");
+    first = true;
+    show(page);
+    CHECK(shownRow(0).on);
+    CHECK_EQUAL(shownRow(0).fill, 1.0F);
+    CHECK_EQUAL(shownRow(0).value, "");
+}
+
 TEST(valuesThatAreNotNormalHaveADot) {
     static constexpr IntRange range = {.min = 0, .max = 10, .step = 1, .initial = 0};
     static constexpr FloatRange floatRange = {.min = 0.5F, .max = 2.0F, .step = 0.25F, .initial = 1.0F, .decimals = 2};
@@ -316,7 +381,7 @@ TEST(valuesThatAreNotNormalHaveADot) {
     static constexpr Item items[] = {
         Number("Speed", test::speed, range),
         Number("Size", test::size, floatRange),
-        Choice("Color", test::color, accentNames),
+        Choice("Color", test::color, test::colorNames),
         Number("Not a setting", other, range),
         Toggle("Flag", test::flag),
     };
@@ -351,6 +416,47 @@ TEST(aChoiceBetweenNumbersShowsOnlyItsName) {
     CHECK(!shows(">x2   2</font>"));
 }
 
+TEST(aSubmenuCanShowWhatIsChosenOnItsPage) {
+    static constexpr Page inner = {.title = "Inner"};
+    static constexpr Item items[] = {
+        Submenu("Model", inner).shows([](TextWriter &out) { out.append("Fox"); }),
+        Submenu("Plain", inner),
+        Submenu("Same", inner).shows([](TextWriter &out, const Item &item) { out.append(item.label()); }),
+    };
+    static constexpr Page page = {.title = "Guards", .items = items};
+    test::startWithoutHud();
+    show(page);
+    CHECK_EQUAL(shownRow(0).control, Control::Submenu);
+    CHECK_EQUAL(std::string(shownRow(0).value), "Fox");
+    CHECK_EQUAL(std::string(shownRow(1).value), "");
+    CHECK_EQUAL(std::string(shownRow(2).value), "Same");
+    FakeMovie hud = makeHud();
+    hud.render(ready + 1);
+    CHECK(shows(">Fox</font>"));
+}
+
+TEST(aRowIsDisabledWhileAnotherTakesItsPlace) {
+    static bool isRandom = true;
+    static bool isUsed = false;
+    static constexpr Page inner = {.title = "Inner"};
+    static constexpr Item items[] = {
+        Submenu("Model", inner).shows([](TextWriter &out) { out.append("Fox"); }).disabledWhile(isRandom),
+        Toggle("Used", isUsed).disabledWhile(isRandom),
+    };
+    static constexpr Page page = {.title = "Guards", .items = items};
+    test::startWithoutHud();
+    show(page);
+    CHECK(shownRow(0).disabled);
+    CHECK_EQUAL(shownRow(0).control, Control::None);
+    CHECK_EQUAL(std::string(shownRow(0).value), "Fox");
+    CHECK(shownRow(1).disabled);
+    isRandom = false;
+    show(page);
+    CHECK(!shownRow(0).disabled);
+    CHECK_EQUAL(shownRow(0).control, Control::Submenu);
+    CHECK(!shownRow(1).disabled);
+}
+
 TEST(aChoiceShowsItsPositionWhenThereIsRoom) {
     static const char *const names[] = {"Clear", "Rain", nullptr};
     static int32_t choice = 1;
@@ -367,6 +473,44 @@ TEST(aChoiceShowsItsPositionWhenThereIsRoom) {
     CHECK(shows(">Rain</font>"));
 }
 
+TEST(aNumberThatIsTooLongIsMadeSmaller) {
+    static constexpr IntRange range = {.min = 0, .max = 2000, .step = 50, .initial = 0};
+    static int32_t speed = 2000;
+    static constexpr Item items[] = {Number("Speed", speed, range, " km/h")};
+    static constexpr Page page = {.title = "Car", .items = items};
+    const auto sizeOf = [](const std::string &text) {
+        const size_t end = fakeGfx.text.rfind(text);
+        const size_t start = fakeGfx.text.rfind("size=\"", end) + 6;
+        return std::stoi(fakeGfx.text.substr(start));
+    };
+    test::startWithoutHud();
+    fakeGfx.letterWidth = 5.0;
+    show(page);
+    FakeMovie hud = makeHud();
+    hud.render(ready + 1);
+    const int32_t normal = sizeOf(">2000 km/h<");
+    fakeGfx.letterWidth = 25.0;
+    hud.render(1);
+    CHECK(sizeOf(">2000 km/h<") < normal);
+}
+
+TEST(aLongNameLeavesRoomForItsValue) {
+    static const char *const names[] = {"Off", "Very slow", nullptr};
+    static int32_t speed = 0;
+    static constexpr Item items[] = {Choice("Slow motion while the menu is open", speed, names), Info("A", nullptr)};
+    static constexpr Page page = {.title = "Settings", .items = items};
+    test::startWithoutHud();
+    fakeGfx.letterWidth = 20.0;
+    FakeMovie hud = makeHud();
+    show(page);
+    hud.render(ready + 1);
+    const std::string &text = fakeGfx.text;
+    const size_t label = text.find(">Slow motion while the menu is open<");
+    CHECK(label != std::string::npos);
+    CHECK(text.rfind("size=\"32\"", label) == std::string::npos ||
+          text.rfind("size=\"", label) > text.rfind("size=\"32\"", label));
+}
+
 TEST(longPagesHaveAScrollbar) {
     static constexpr Item items[] = {Info("A", nullptr), Info("B", nullptr), Info("C", nullptr)};
     static constexpr Page page = {.title = "Letters", .items = items};
@@ -374,40 +518,255 @@ TEST(longPagesHaveAScrollbar) {
     FakeMovie hud = makeHud();
     show(page, 3);
     hud.render(ready + 1);
-    const int32_t gradients = fakeGfx.gradients;
+    const size_t fills = fakeGfx.fills.size();
     show(page, 2);
     hud.render(1);
-    CHECK_EQUAL(fakeGfx.gradients, gradients + 1);
+    CHECK_EQUAL(fakeGfx.fills.size(), fills + 2);
 }
 
 TEST(theScrollbarAndIconsCanBeSwitchedOff) {
-    static constexpr Item items[] = {Info("A", nullptr).icon(1), Info("B", nullptr), Info("C", nullptr)};
+    static constexpr Item items[] = {Info("A", nullptr).icon(1), Info("B", nullptr).icon(2), Info("C", nullptr)};
     static constexpr Page page = {.title = "Letters", .items = items};
     test::startWithoutHud();
     FakeMovie hud = makeHud();
     show(page, 2);
     hud.render(ready + 1);
-    const int32_t gradients = fakeGfx.gradients;
+    const size_t fills = fakeGfx.fills.size();
     CHECK_EQUAL(shownRow(0).icon.texture, 1);
 
     config.theme.showsScrollbar = false;
     config.theme.showsIcons = false;
     show(page, 2);
     hud.render(1);
-    CHECK_EQUAL(fakeGfx.gradients, gradients - 1);
+    CHECK_EQUAL(fakeGfx.fills.size(), fills - 2);
     CHECK_EQUAL(shownRow(0).icon.texture, 0);
 }
 
 TEST(iconsWithoutAColorGetTheOneOfTheTheme) {
-    static constexpr Item items[] = {Info("A", nullptr).icon(1), Info("B", nullptr).icon(1, 0xff0033)};
+    static constexpr Item items[] = {Info("A", nullptr).icon(1)};
     static constexpr Page page = {.title = "Letters", .items = items};
     test::startWithoutHud();
     FakeMovie hud = makeHud();
-    config.theme.colors[static_cast<int32_t>(ColoredPart::Icons)] = 0;
-    show(page, 2);
+    config.theme.colors[static_cast<int32_t>(ColoredPart::Icons)] = 0x00FF00;
+    config.theme.colors[static_cast<int32_t>(ColoredPart::SelectedText)] = 0x0000FF;
+    show(page);
     hud.render(ready + 1);
-    CHECK_EQUAL(shownRow(0).icon.color, 0x010101U);
-    CHECK_EQUAL(shownRow(1).icon.color, 0xff0033U);
+    config.theme.colors[static_cast<int32_t>(ColoredPart::SelectionLeft)] = 0xFF0000;
+    hud.render(1);
+    CHECK_EQUAL(fakeGfx.tint[2].white(), 1.0); /* on the bar of the selected row */
+    CHECK_EQUAL(fakeGfx.tint[1].white(), 0.0);
+    CHECK_EQUAL(fakeGfx.tint[0].black(), 1.0); /* its lines have the color of the bar */
+    CHECK_EQUAL(fakeGfx.tint[2].black(), 0.0);
+}
+
+TEST(eitherAllRowsLeaveRoomForAnIconOrNoneHasOne) {
+    static constexpr Item few[] = {Info("A", nullptr).icon(1), Info("B", nullptr), Info("C", nullptr)};
+    static constexpr Item half[] = {Section("Heading"), Info("A", nullptr).icon(1), Info("B", nullptr)};
+    static constexpr Item marked[] = {Info("A", nullptr).icon(1, 0x00ff00), Info("B", nullptr), Info("C", nullptr)};
+    static constexpr Page fewPage = {.title = "Few", .items = few};
+    static constexpr Page halfPage = {.title = "Half", .items = half};
+    static constexpr Page markedPage = {.title = "Marked", .items = marked};
+    test::startWithoutHud();
+    show(fewPage);
+    CHECK_EQUAL(shownRow(0).icon.texture, 0);
+    CHECK(!shownRow(0).isIndented);
+    show(halfPage);
+    CHECK_EQUAL(shownRow(1).icon.texture, 1);
+    CHECK(shownRow(2).isIndented);
+    show(markedPage);
+    CHECK_EQUAL(shownRow(0).icon.texture, 1);
+    CHECK(shownRow(1).isIndented);
+}
+
+TEST(notesAreASmallerTextWithLinesThatAreCloseTogether) {
+    static constexpr Item items[] = {Info("A row", nullptr).icon(1), Info("Another row", nullptr), Note("A short line"),
+                                     Note("The next one"), Note("A very long line of text")};
+    static constexpr Page page = {.title = "Notes", .items = items};
+    const auto fieldOf = [](const std::string &text) {
+        for (const auto &[number, object] : fakeGfx.objects) {
+            if (object.html.find(">" + text + "<") != std::string::npos) {
+                return object;
+            }
+        }
+        return FakeObject();
+    };
+    const auto sizeOf = [&](const std::string &text) {
+        const std::string html = fieldOf(text).html;
+        const size_t at = html.find("size=\"");
+        return at == std::string::npos ? 0 : std::stoi(html.substr(at + 6));
+    };
+    test::startWithoutHud();
+    fakeGfx.letterWidth = 40.0;
+    FakeMovie movie(FakeMovie::hudPath, 10);
+    show(page);
+    movie.render(FakeMovie::readyRenders + 1);
+    CHECK(shownRow(2).note);
+    CHECK_EQUAL(shownRow(2).icon.texture, 0);
+    CHECK(sizeOf("A short line") > 0);
+    CHECK(sizeOf("A short line") < sizeOf("A row"));
+    CHECK(sizeOf("A very long line of text") < sizeOf("A short line"));
+    const auto distance = [&](const std::string &above, const std::string &below) {
+        return fieldOf(below).numbers.at("y") - fieldOf(above).numbers.at("y");
+    };
+    CHECK(distance("A short line", "The next one") < distance("A row", "Another row") * 0.8);
+}
+
+TEST(aRowCanShowASampleOfAColor) {
+    static const char *const names[] = {"None", "Red", "Green", nullptr};
+    static constexpr uint32_t colors[] = {noColor, 0xfe0102, 0x03fd04};
+    static int32_t choice;
+    static bool on;
+    static constexpr IntRange range = {.min = 0, .max = 9, .step = 1, .initial = 0};
+    static constexpr Page inner = {.title = "Inner"};
+    static constexpr Item items[] = {
+        Choice("Smoke", choice, names).color([](const Item &item) { return colors[*item.choice().index]; }),
+        Action("Black", [] {}).color(0x000000),
+        Number("Shade", choice, range).color(0x112233),
+        Submenu("Inner", inner).color(0x112234),
+        Toggle("Light", on).color(0x112235),
+        Action("Missing", [] {}).color(0x112236).needs(needs<addresses::warp>),
+        Info("Plain", nullptr),
+    };
+    static constexpr Page page = {.title = "Colors", .items = items};
+    const auto draws = [](uint32_t color) { return std::ranges::count(fakeGfx.fills, color); };
+    test::startWithoutHud();
+    test::remove(addresses::warp);
+    choice = 0;
+    show(page);
+    CHECK_EQUAL(shownRow(0).sample, noColor);
+    CHECK_EQUAL(shownRow(1).sample, 0U);
+    CHECK_EQUAL(shownRow(5).sample, noColor);
+    CHECK_EQUAL(shownRow(6).sample, noColor);
+
+    choice = 1;
+    show(page);
+    CHECK_EQUAL(shownRow(0).sample, 0xfe0102U);
+    FakeMovie hud = makeHud();
+    hud.render(ready + 1);
+    for (const uint32_t color : {0xfe0102U, 0x112233U, 0x112234U, 0x112235U}) {
+        CHECK_EQUAL(draws(color), 1);
+    }
+    CHECK_EQUAL(draws(0x112236), 0);
+
+    choice = 2;
+    config.theme.showsIcons = false;
+    show(page);
+    hud.render(1);
+    CHECK_EQUAL(draws(0xfe0102), 0);
+    CHECK_EQUAL(draws(0x03fd04), 1);
+}
+
+TEST(aRowCanHaveADotForSomethingNew) {
+    static bool isNew;
+    static int32_t asked;
+    static int32_t choice;
+    static bool on;
+    static constexpr auto hasNews = [](const Item & /*item*/) {
+        asked++;
+        return isNew;
+    };
+    static constexpr IntRange range = {.min = 0, .max = 9, .step = 1, .initial = 0};
+    static const char *const names[] = {"None", "Red", nullptr};
+    static constexpr Page inner = {.title = "Inner"};
+    static constexpr Item items[] = {
+        Info("Selected", nullptr).dotWhile(hasNews),
+        Info("Newest", [](TextWriter &out) { out.append("2.0"); }).dotWhile(hasNews),
+        Submenu("Inner", inner).dotWhile(hasNews),
+        Choice("Smoke", choice, names).dotWhile(hasNews),
+        Number("Shade", choice, range).dotWhile(hasNews),
+        Toggle("Light", on).dotWhile(hasNews),
+        Info("Plain", nullptr),
+        Action("Out of sight", [] {}).dotWhile(hasNews),
+    };
+    static constexpr Page page = {.title = "News", .items = items};
+    constexpr uint32_t accent = 0xfe0102;
+    constexpr uint32_t selectedText = 0x03fd04;
+    const auto dots = [](uint32_t color) {
+        return std::ranges::count_if(fakeGfx.rounds, [color](const FakeRound &round) {
+            return round.color == color && round.width == round.height;
+        });
+    };
+    test::startWithoutHud();
+    config.theme.style = static_cast<int32_t>(MenuStyle::Classic);
+    config.theme.showsScrollbar = false;
+    config.theme.colors[static_cast<int32_t>(ColoredPart::Controls)] = accent;
+    config.theme.colors[static_cast<int32_t>(ColoredPart::SelectedText)] = selectedText;
+    FakeMovie hud = makeHud();
+    isNew = false;
+    show(page, 7);
+    hud.render(ready + 1);
+    const size_t fills = fakeGfx.fills.size();
+    CHECK_EQUAL(dots(accent), 0);
+    CHECK_EQUAL(dots(selectedText), 0);
+
+    isNew = true;
+    asked = 0;
+    show(page, 7);
+    CHECK_EQUAL(asked, 6);
+    CHECK(shownRow(0).hasDot);
+    CHECK(!shownRow(6).hasDot);
+    hud.render(1);
+    CHECK_EQUAL(dots(accent), 5);
+    CHECK_EQUAL(dots(selectedText), 1);
+    CHECK_EQUAL(fakeGfx.fills.size(), fills + 6);
+}
+
+TEST(aDotAndASampleStandBesideEachOther) {
+    static constexpr IntRange range = {.min = 0, .max = 9, .step = 1, .initial = 0};
+    static const char *const names[] = {"None", "Red", nullptr};
+    static int32_t choice;
+    static bool on;
+    static constexpr uint32_t sample = 0x112233;
+    static constexpr auto always = [](const Item & /*item*/) { return true; };
+    static constexpr Page inner = {.title = "Inner"};
+    static constexpr Item items[] = {
+        Info("Selected", nullptr),
+        Info("Info", nullptr).color(sample).dotWhile(always),
+        Submenu("Inner", inner).color(sample).dotWhile(always),
+        Choice("Smoke", choice, names).color(sample).dotWhile(always),
+        Number("Shade", choice, range).color(sample).dotWhile(always),
+        Toggle("Light", on).color(sample).dotWhile(always),
+    };
+    static constexpr Page page = {.title = "News", .items = items};
+    constexpr uint32_t accent = 0xfe0102;
+    test::startWithoutHud();
+    config.theme.showsScrollbar = false;
+    config.theme.colors[static_cast<int32_t>(ColoredPart::Controls)] = accent;
+    choice = 0;
+    FakeMovie hud = makeHud();
+    show(page);
+    hud.render(ready + 1);
+    std::vector<FakeRound> dots;
+    std::vector<FakeRound> samples;
+    for (const FakeRound &round : fakeGfx.rounds) {
+        if (round.color == sample) {
+            samples.push_back(round);
+        } else if (round.color == accent && round.width == round.height) {
+            dots.push_back(round);
+        }
+    }
+    CHECK_EQUAL(dots.size(), 5U);
+    CHECK_EQUAL(samples.size(), 5U);
+    for (size_t i = 0; i < dots.size(); i++) {
+        CHECK(samples[i].x + samples[i].width < dots[i].x);
+    }
+}
+
+TEST(onlyRowsInSightAreAskedForTheirColor) {
+    static int32_t asked;
+    static constexpr auto ask = [](const Item & /*item*/) {
+        asked++;
+        return noColor;
+    };
+    static constexpr Item items[] = {
+        Info("A", nullptr).color(ask), Info("B", nullptr).color(ask), Info("C", nullptr).color(ask),
+        Info("D", nullptr).color(ask), Info("E", nullptr).color(ask),
+    };
+    static constexpr Page page = {.title = "Letters", .items = items};
+    test::startWithoutHud();
+    asked = 0;
+    show(page, 2);
+    CHECK_EQUAL(asked, 2);
 }
 
 /* --- Images ---------------------------------------------------------------------------------- */
@@ -424,7 +783,7 @@ struct Texture {
 
 using Vec2 = detail::ImageVec2;
 
-uint8_t pixels[512 * 4 * 4];
+uint8_t pixels[ThemeBox::headerWidth * ThemeBox::mostHeaderLines * 4];
 Texture shownTexture;
 Vec2 blurSize;
 
@@ -472,9 +831,42 @@ TEST(servesOnlyItsOwnImages) {
     CHECK(!requestImage("img://0/1936745588"));
     CHECK(!requestImage("img://0/18693754890"));
 
-    CHECK(requestImage("img://0/1869375489"));
+    CHECK(requestImage(headerUrl(1).text()));
     CHECK_EQUAL(pixelAt(0, 1), 0x070809);
     CHECK_EQUAL(pixelAt(1, 1), 0x0A0B0C);
+}
+
+TEST(drawsTheGearItself) {
+    test::startWithoutHud();
+    test::put(addresses::gfxCreateImage, fakeCreateImage);
+    CHECK(requestImage(iconUrl(icons::gear).text()));
+    CHECK_EQUAL(shownTexture.width, 64U);
+    const auto opacityAt = [](uint32_t x, uint32_t y) { return pixels[(((y * 64) + x) * 4) + 3]; };
+    CHECK_EQUAL(opacityAt(0, 0), 0);
+    CHECK_EQUAL(opacityAt(32, 32), 0); /* the hole */
+    CHECK_EQUAL(opacityAt(32, 10), 255);
+    CHECK_EQUAL(pixelAt(32, 10), 0xFFFFFFU); /* a tooth */
+    CHECK_EQUAL(opacityAt(32, 6), 255);
+    CHECK_EQUAL(pixelAt(32, 6), 0U); /* its edge */
+    CHECK_EQUAL(pixelAt(20, 32), 0xFFFFFFU);
+}
+
+TEST(servesThePicturesOfATheme) {
+    const OwnTheme themes[] = {test::ownTheme("Beach")};
+    test::startWithoutHud("theme=themes/Beach\n", themes);
+    test::put(addresses::gfxCreateImage, fakeCreateImage);
+    test::frame();
+    ThemeBox &box = test::game.host.shared->themes;
+    box.header[3] = 0x12;
+    box.header[4] = 0x34;
+    box.header[5] = 0x56;
+    box.answer = {.hasHeader = 1, .headerLines = 109, .wanted = box.wanted};
+    test::frame();
+    CHECK(requestImage(headerUrl(currentHeader()).text()));
+    CHECK_EQUAL(shownTexture.width, uint32_t{ThemeBox::headerWidth});
+    CHECK_EQUAL(shownTexture.height, 109U);
+    CHECK_EQUAL(pixelAt(1, 0), 0x123456U);
+    CHECK(!requestImage(headerUrl(currentHeader() + 1).text()));
 }
 
 TEST(servesTheBlurredScene) {

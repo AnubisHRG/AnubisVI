@@ -1,5 +1,7 @@
 #include "vehicle/ufo.hpp"
 
+#include "common/sound_volume.hpp"
+
 using namespace ol;
 
 bool ufoOn;
@@ -13,12 +15,21 @@ enum class Step : uint8_t { None, Helicopter, Saucer, Flying };
 
 Step step;
 Vehicle helicopter;
+bool isOwn;   /* the player had it before */
 Shell saucer; /* around the helicopter */
 
-/* The helicopter stays when the player is in it, and looks like one again. */
+/* The game cannot silence a single helicopter. */
+SoundVolume helicopterSounds[] = {SoundVolume("vehicles_helis"), SoundVolume("vehicles_helis_rotor")};
+
+/* The helicopter looks like one again. It stays when it was there before or when the player is in it. */
 void end() {
+    for (SoundVolume &sounds : helicopterSounds) {
+        sounds.reset();
+    }
     saucer.takeOff();
-    helicopter.remove();
+    if (!isOwn) {
+        helicopter.remove();
+    }
     helicopter = {};
     step = Step::None;
     ufoOn = false;
@@ -26,7 +37,7 @@ void end() {
 
 void saucerCame(const Entity &prop) {
     if (!prop) {
-        showHelp("The UFO did not load. Try again.");
+        showProblem("The UFO did not load. Try again.");
         end();
     } else if (!ufoOn || !helicopter) {
         prop.remove();
@@ -35,13 +46,16 @@ void saucerCame(const Entity &prop) {
         const Bounds bounds = propBounds(prop);
         saucer.put(prop, helicopter, {.offset = (bounds.min + bounds.max) * -0.5F});
         step = Step::Flying;
+        for (SoundVolume &sounds : helicopterSounds) {
+            sounds.set(0.0F);
+        }
     }
 }
 
 void helicopterCame(const Vehicle &vehicle, VehicleResult /*result*/) {
     helicopter = vehicle;
     if (!vehicle) {
-        showHelp("The UFO did not load. Try again.");
+        showProblem("The UFO did not load. Try again.");
         end();
     } else if (!ufoOn) {
         end();
@@ -51,14 +65,26 @@ void helicopterCame(const Vehicle &vehicle, VehicleResult /*result*/) {
     }
 }
 
+bool isHelicopter(const Vehicle &vehicle) {
+    const VehicleInfo *const info = vehicle ? infoOf(static_cast<VehicleModel>(vehicle.model())) : nullptr;
+    return info && info->kind == VehicleKind::Helicopter;
+}
+
 void askForHelicopter() {
     constexpr float distance = 8.0F; /* metres */
     const Player player = Player::current();
+    isOwn = isHelicopter(player.vehicle());
+    if (isOwn) {
+        helicopter = player.vehicle();
+        step = Step::Saucer;
+        return;
+    }
     const Vec3 forward = player.forward().horizontal();
     const VehicleRequest request = {
         .model = VehicleModel::Buzzard,
         .position = player.position() + (forward * distance),
         .forward = forward,
+        .seenFrom = player.position(),
     };
     if (requestVehicle(request, helicopterCame)) {
         step = Step::Helicopter;

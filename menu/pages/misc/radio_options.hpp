@@ -2,7 +2,7 @@
 
 #include "misc/radio.hpp"
 
-/* The switches of the Radio Menu. */
+/* The switches of the radio page. */
 
 extern bool radioOnFoot;
 void updateRadioOnFoot();
@@ -18,5 +18,3 @@ void updateRadioVolume();
 
 inline constexpr auto onFootNeeds = ol::listOf<radioNeeds, menu::natives::radioHeadphonesOn>;
 inline constexpr auto everyCarNeeds = ol::listOf<radioNeeds, menu::natives::radioRequestFor, ol::nearbyNeeds>;
-inline constexpr auto volumeNeeds =
-    ol::listOf<menu::addresses::soundCategories, menu::addresses::soundControlAdd, menu::addresses::soundControlRemove>;

@@ -72,8 +72,16 @@ void addCamo() {
 A gun does not show its new parts until they are in use. They arrive some frames after `fit`, so call `useParts()` in
 the frames that follow, until it returns true.
 
+`nameOf(part)` is its name, and `colorOf(part)` the color that the game's own shops show for a finish, the metal, the
+polymer or the wood. It is `noColor` for other parts, and for a camo or a finish with two colors.
+
+`roundsIn(part)` is how many rounds a magazine holds, and 0 for other parts.
+
 ## Special weapons
 
 A `WeaponVariant` is a weapon with a fixed look, such as the gun of a character. `weaponVariants(room)` gives all of
 them, for a room of `mostWeaponVariants`, and `giveWeapon(variant)` gives one to somebody. The game keeps only one of
 each weapon, so they must not have an ordinary one.
+
+`shopVariantOf(weapon)` is an ordinary weapon with all its parts, as the gun shop sells it, and can be given in the same
+way. The Hawk & Little Morgan needs it: given by its name, it is invisible.

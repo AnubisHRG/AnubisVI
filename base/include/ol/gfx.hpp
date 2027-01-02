@@ -92,6 +92,7 @@ class Object {
     }
 
     [[nodiscard]] bool addChild(const Object &child) const { return call("addChild", child); }
+    void removeChild(const Object &child) const { call("removeChild", child); }
     void setVisible(bool visible) const { set("visible", visible); }
 
   private:
@@ -106,14 +107,24 @@ class Object {
     Value value_;
 };
 
+struct GradientColors {
+    uint32_t left;
+    uint32_t right;
+};
+
 /* From one color to another, across a box. */
 class Gradient {
   public:
     bool create();
-    void setColors(const Accent &accent, double alpha = 1.0) const;
+    void setColors(const GradientColors &colors, double alpha = 1.0) const;
+
+    /* One color that becomes more or less transparent on the way. */
+    void setFade(uint32_t color, double left, double right) const;
 
     /* Runs from left to right, turned clockwise by `turn` radians. */
     void place(const Box &box, float turn = 0.0F) const;
+
+    void release();
 
   private:
     friend class Shape;
@@ -160,6 +171,9 @@ class Shape : public Object {
     /* A ">" whose tip is at (x, y), or a "<" when the width and thickness are negative. */
     void drawArrow(float x, float y, float width, float height, float thickness, uint32_t color, double alpha) const;
 
+    /* A check mark that fills a square box. */
+    void drawCheck(const Box &box, float thickness, uint32_t color, double alpha) const;
+
   private:
     void beginGradient(const Gradient &gradient) const;
     void finishRound(const Box &box, float radius) const;
@@ -175,19 +189,25 @@ class MaskedLayer : public Object {
 
     [[nodiscard]] const Shape &mask() const { return mask_; }
 
+    void releaseLayer();
+
   private:
     Shape mask_;
 };
 
-/* Lets the colors of everything in an object be multiplied. */
+/* Changes the colors of everything in an object. */
 class Tint {
   public:
     bool create(const Object &object);
-    void set(double red, double green, double blue) const;
-    void set(uint32_t color) const;
+    void set(double red, double green, double blue) const; /* to multiply with */
+
+    /* The color for what is white and the one for what is black. All others get one between them. */
+    void set(uint32_t white, uint32_t black = 0) const;
 
     /* From now on, it is for another object. The one before keeps its colors. */
     void moveTo(const Object &object);
+
+    void release();
 
   private:
     Object transform_;
@@ -198,22 +218,13 @@ class Tint {
 class TextShadow {
   public:
     bool create();
+    void release();
 
   private:
     friend class Text;
 
     Object filters_;
     Object shadow_;
-};
-
-class Text : public Object {
-  public:
-    bool create(const Object &parent, const TextShadow &shadow);
-    void place(const char *html, const Box &box, bool visible = true) const;
-
-    /* Of the text itself, not of its box. */
-    [[nodiscard]] float textWidth() const { return static_cast<float>(number("textWidth")); }
-    [[nodiscard]] float textHeight() const { return static_cast<float>(number("textHeight")); }
 };
 
 /* An image shown through a flash.display.Loader, which fills in asynchronously. */
@@ -231,6 +242,18 @@ class Image {
     void place(const Box &box) const;
     void hide() const { loader_.setVisible(false); }
 
+    void release();
+
+    /* For when the movie is gone. */
+    void forget() {
+        loader_.forget();
+        request_.forget();
+        key_ = 0;
+        renders_ = 0;
+        requested_ = false;
+        loaded_ = false;
+    }
+
     [[nodiscard]] bool isLoaded() const { return loaded_; }
     [[nodiscard]] const Object &object() const { return loader_; }
 
@@ -241,6 +264,31 @@ class Image {
     uint32_t renders_ = 0;
     bool requested_ = false;
     bool loaded_ = false;
+};
+
+/* A text field. A line with Arabic letters is shown as a picture the menu draws itself, as no
+ * font of the game has those letters for its fields; everything else is the field as usual. */
+class Text : public Object {
+  public:
+    bool create(const Object &parent);
+    bool create(const Object &parent, const TextShadow &shadow);
+    void place(const char *html, const Box &box, bool visible = true) const;
+    void setVisible(bool visible) const;
+    void release();
+    void forget();
+
+    /* Of the text itself, not of its box. */
+    [[nodiscard]] float textWidth() const;
+    [[nodiscard]] float textHeight() const;
+
+  private:
+    mutable Image image_;
+    const Object *parent_ = nullptr;
+    mutable float arabicWidth_ = 0.0F;
+    mutable float arabicHeight_ = 0.0F;
+    mutable bool arabic_ = false;
+    mutable bool imageMade_ = false;
+    bool shadow_ = false;
 };
 
 /* What the game draws for a button of the controller, by its own numbers. */
@@ -270,6 +318,7 @@ class ButtonIcon {
     /* In the middle of the box. Returns false when the game has no such pictures. */
     bool show(const Object &parent, ButtonPicture picture, const Box &box);
     void hide() const;
+    void release();
 
   private:
     enum class State : uint8_t { New, Made, Failed };
@@ -278,5 +327,10 @@ class ButtonIcon {
     ButtonPicture picture_ = ButtonPicture::None;
     State state_ = State::New;
 };
+
+/* Shows a drawing of a feature in front of the game's HUD, but behind the menu. Works in `render`; take it out again in
+ * `leaveHud`. */
+[[nodiscard]] bool addBehindMenu(const Object &child);
+void removeBehindMenu(const Object &child);
 
 } // namespace ol::gfx

@@ -15,8 +15,8 @@ namespace ol::loader {
 /* "jmp [rip + distance]": how the game calls a function of a system library, through a slot. */
 using ImportStub = std::array<uint8_t, 6>;
 
-/* "call" or "jmp" with a distance of 32 bits. */
-using CallCode = std::array<uint8_t, 5>;
+/* "jmp" with a distance of 32 bits. */
+using JumpCode = std::array<uint8_t, 5>;
 
 /* Whether the code at `address` jumps to what is in `slot`. */
 bool isImportStub(const ImportStub &code, uint64_t address, uint64_t slot);
@@ -31,12 +31,10 @@ std::optional<size_t> findUnusedRoom(std::span<const uint8_t> code, size_t size)
 /* Whether the eight bytes of a native's uid are somewhere in its code. */
 bool containsUid(std::span<const uint8_t> code, uint64_t uid);
 
-/* Whether a call or jump at `from` can reach `to`. */
+/* Whether a jump at `from` can reach `to`. */
 bool isReachable(uint64_t from, uint64_t to);
 
-CallCode encodeCall(uint64_t from, uint64_t to);
-CallCode encodeJump(uint64_t from, uint64_t to);
-bool isCall(const CallCode &code, uint64_t from, uint64_t to);
+JumpCode encodeJump(uint64_t from, uint64_t to);
 
 /* Whether an address is within the game's own image. */
 bool isInImage(uint64_t base, uint64_t address);
@@ -51,8 +49,11 @@ struct MemoryRange {
 /* Whether an address is in any of them. */
 bool isInside(std::span<const MemoryRange> ranges, uint64_t address);
 
-/* A place for `size` bytes that calls in the game can reach, outside its image and where nothing is yet. The game is
- * at another address each time, so no fixed place is always free. */
+/* Whether any of them has a part of these bytes. */
+bool isAnyUsed(std::span<const MemoryRange> ranges, uint64_t start, size_t size);
+
+/* A place for `size` bytes that calls in the game can reach, outside its image, not right behind it, and where nothing
+ * is yet. The game is at another address each time, so no fixed place is always free. */
 std::optional<uint64_t> findFreeRegion(uint64_t base, size_t size, const std::function<bool(uint64_t)> &isUsed);
 
 /* Free in most games, for when the console does not tell what memory the game has. */

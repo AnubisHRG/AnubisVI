@@ -70,6 +70,13 @@ const char *nameOf(const WeaponPart &part);
 /* What sets parts of the same name apart, such as polished or matt, or nullptr. */
 const char *finishOf(const WeaponPart &part);
 
+/* The color that the game shows for it in a shop, or noColor: only colours, finishes and wood have one, and patterns do
+ * not. */
+uint32_t colorOf(const WeaponPart &part);
+
+/* How many rounds a magazine holds, or 0 for a part that holds none. */
+int32_t roundsIn(const WeaponPart &part);
+
 /* A gun that somebody carries. Get one with person.inventory().gun(weapon). Of several of the same kind, it is the one
  * in the hands, or else one on the body. */
 class Gun {

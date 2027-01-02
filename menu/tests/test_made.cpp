@@ -3,6 +3,7 @@
 #include "fake_entities.hpp"
 #include "fake_natives.hpp"
 #include "recorded.hpp"
+#include "rows.hpp"
 #include "spooner/made.hpp"
 
 #include "ol/ol.hpp"
@@ -78,14 +79,14 @@ void openPage() {
     rememberMade(Objects::entity(0));
     rememberMade(Objects::entity(1));
     test::openMenu();
-    CHECK(test::choose("Object Spooner Menu"));
+    CHECK(rows::choose("Objects & effects"));
 }
 
 } // namespace
 
 TEST(listsWhatTheMenuMade) {
     openPage();
-    CHECK(test::choose("Everything I spawned"));
+    CHECK(rows::choose("Everything I added"));
     CHECK(test::shows("Traffic cone (9 m)"));
     CHECK(test::shows("Object (20 m)"));
     CHECK(!test::shows("Traffic cone (5 m)"));
@@ -94,23 +95,23 @@ TEST(listsWhatTheMenuMade) {
 TEST(leavesOutPartsOfSomethingElse) {
     openPage();
     attached = Objects::handle(1).lo;
-    CHECK(test::choose("Everything I spawned"));
+    CHECK(rows::choose("Everything I added"));
     CHECK(test::shows("Traffic cone (9 m)"));
     CHECK(!test::shows("Object (20 m)"));
 }
 
 TEST(goesToWhatTheMenuMade) {
     openPage();
-    CHECK(test::choose("Everything I spawned"));
-    CHECK(test::choose("Traffic cone (9 m)"));
+    CHECK(rows::choose("Everything I added"));
+    CHECK(rows::choose("Traffic cone (9 m)"));
     test::frames(20);
     CHECK_EQUAL(Place::argument<Vec3>(2).x, fake::playerPosition.x + 6.0F);
 }
 
 TEST(bringsAndDeletesWhatTheMenuMade) {
     openPage();
-    CHECK(test::choose("Everything I spawned"));
-    CHECK(test::select("Object (20 m)"));
+    CHECK(rows::choose("Everything I added"));
+    CHECK(rows::select("Object (20 m)"));
     test::press(buttons::padRight);
     CHECK(test::shows("Bring here"));
     test::press(buttons::cross);
@@ -122,16 +123,35 @@ TEST(bringsAndDeletesWhatTheMenuMade) {
 
 TEST(asksBeforeItDeletesEverythingItMade) {
     openPage();
-    CHECK(test::choose("Everything I spawned"));
-    CHECK(test::choose("Delete all of them"));
+    CHECK(rows::choose("Everything I added"));
+    CHECK(rows::choose("Remove all of them"));
+    CHECK(test::shows(">Remove all of them?<"));
+    CHECK(test::shows("in this list: 2."));
     CHECK((deleted == std::array{0, 0, 0}));
-    test::press(buttons::cross);
+    CHECK(test::choose("Yes"));
     CHECK((deleted == std::array{1, 1, 0}));
 }
 
 TEST(saysWhenNothingWasMade) {
     openPage();
     forgetMade();
-    CHECK(test::choose("Everything I spawned"));
-    CHECK(test::shows("spawned yet"));
+    CHECK(rows::choose("Everything I added"));
+    CHECK(test::shows("added yet"));
+}
+
+TEST(nothingIsLeftForTheNextBuildButVehicles) {
+    openPage();
+    Objects::set(1, kindField, EntityKind::Vehicle);
+    test::put(
+        addresses::entityDelete, +[](uintptr_t object) {
+            if (Objects::object(0) == object) {
+                deleted[0]++;
+                forgetMade();
+                rememberMade(Objects::entity(1));
+            }
+        });
+    test::game.host.shared->leave.isAsked = 1;
+    test::frames(120);
+    CHECK(test::game.host.shared->leave.stage == LeaveBox::Stage::Gone);
+    CHECK((deleted == std::array{1, 0, 0}));
 }

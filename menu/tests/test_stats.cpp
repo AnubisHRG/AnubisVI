@@ -1,7 +1,11 @@
+#include "rows.hpp"
+#include "self/body_rating.hpp"
 #include "stats/fitness.hpp"
+#include "stats/relationship.hpp"
 
 #include "check.hpp"
 #include "game.hpp"
+#include "recorded.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -181,7 +185,10 @@ void putNatives() {
     test::put(
         menu::natives::fitnessLevel, +[](NativeContext *context) {
             static const int32_t rules[] = {0, 0, pointsForLevel, hoursForLevel};
-            const bool isLevel = context->args[2].i < SkillState::mostLevel;
+            constexpr uint64_t strengthKind = 1;
+            const Character who = context->args[0].u == luciaOwner ? Character::Lucia : Character::Jason;
+            const Skill skill = context->args[1].u == strengthKind ? Skill::Strength : Skill::Cardio;
+            const bool isLevel = context->args[2].i < mostLevelOf(who, skill);
             std::memcpy(context->args[3].p, &isLevel, sizeof isLevel);
             context->result[0].u = reinterpret_cast<uintptr_t>(rules);
         });
@@ -200,13 +207,13 @@ void openLucia() {
     test::put(menu::addresses::fitnessMemory, &memoryPart);
     putNatives();
     test::openMenu();
-    CHECK(test::choose("Stats Menu"));
-    CHECK(test::choose("Lucia"));
+    CHECK(rows::choose("Story & progress"));
+    CHECK(rows::choose("Lucia"));
     test::frames(60);
 }
 
 void change(const char *row, uint32_t button, int32_t times = 1) {
-    CHECK(test::select(row));
+    CHECK(rows::select(row));
     for (int32_t i = 0; i < times; i++) {
         test::press(button);
     }
@@ -249,11 +256,54 @@ TEST(givesProgressAndKeepsItWithANewLevel) {
     CHECK_EQUAL(of(Character::Jason).data.strength.level, 0);
 }
 
+TEST(onlyTheStrengthOfLuciaHasAFifthLevel) {
+    openLucia();
+    change("Strength level", buttons::padRight, 4);
+    CHECK_EQUAL(lucia().strength.level, 4);
+    CHECK_EQUAL(lucia().unknown2[0], 0U); /* the body type stays the game's */
+    change("Strength time left", buttons::padRight);
+    CHECK_EQUAL(timer(1), now + window);
+    change("Cardio level", buttons::padRight, 3);
+    CHECK_EQUAL(lucia().cardio.level, 3);
+    test::press(buttons::padRight);
+    CHECK(lucia().cardio.level < 4);
+
+    test::press(buttons::circle);
+    CHECK(rows::choose("Jason"));
+    test::frames(60);
+    change("Strength level", buttons::padRight, 3);
+    CHECK_EQUAL(of(Character::Jason).data.strength.level, 3);
+    test::press(buttons::padRight);
+    CHECK(of(Character::Jason).data.strength.level < 4);
+}
+
+TEST(maxAllNeitherGivesNorTakesTheFifthLevel) {
+    openLucia();
+    CHECK(rows::choose("Max out everything"));
+    CHECK_EQUAL(lucia().strength.level, 3);
+    CHECK_EQUAL(lucia().cardio.level, 3);
+    change("Strength level", buttons::padRight);
+    CHECK_EQUAL(lucia().strength.level, 4);
+    CHECK(rows::choose("Max out everything"));
+    CHECK_EQUAL(lucia().strength.level, 4);
+    CHECK_EQUAL(lucia().cardio.level, 3);
+}
+
+TEST(lockFitnessKeepsTheFifthLevel) {
+    openLucia();
+    change("Strength level", buttons::padRight, 4);
+    CHECK(rows::choose("Lock fitness"));
+    lucia().strength.level = 3; /* the game took a level */
+    test::frames(31);
+    CHECK_EQUAL(lucia().strength.level, 4);
+    CHECK(rows::choose("Lock fitness"));
+}
+
 TEST(opensATrainingWindow) {
     openLucia();
-    change("Strength window", buttons::padRight);
+    change("Strength time left", buttons::padRight);
     CHECK_EQUAL(timer(1), now + window);
-    change("Cardio window", buttons::padRight);
+    change("Cardio time left", buttons::padRight);
     CHECK_EQUAL(timer(0), now + window);
     CHECK_EQUAL(lucia().timers->count, 5);
 }
@@ -261,15 +311,15 @@ TEST(opensATrainingWindow) {
 TEST(locksFitnessAndSkipsTheCooldown) {
     openLucia();
     change("Focus level", buttons::padRight);
-    CHECK(test::choose("Lock fitness"));
-    CHECK(test::choose("No training cooldown"));
+    CHECK(rows::choose("Lock fitness"));
+    CHECK(rows::choose("No training cooldown"));
     lucia().focus[0] = 0;
     test::frames(31);
     CHECK_EQUAL(lucia().focus[0], 1);
     CHECK_EQUAL(timer(3), now - 60);
 
-    CHECK(test::choose("Lock fitness"));
-    CHECK(test::choose("No training cooldown"));
+    CHECK(rows::choose("Lock fitness"));
+    CHECK(rows::choose("No training cooldown"));
     lucia().focus[0] = 0;
     test::frames(31);
     CHECK_EQUAL(lucia().focus[0], 0);
@@ -342,7 +392,7 @@ TEST(changesARelationshipThatTheStoryLimits) {
     test::put(menu::natives::relationshipSetMax, +[](NativeContext *context) { together.max = firstOf(context); });
     test::put(menu::natives::relationshipSetMin, +[](NativeContext *context) { together.min = firstOf(context); });
     test::openMenu();
-    CHECK(test::choose("Stats Menu"));
+    CHECK(rows::choose("Story & progress"));
     test::frames(31);
     change("Relationship", buttons::padRight);
     CHECK_EQUAL(points, 73);
@@ -350,4 +400,169 @@ TEST(changesARelationshipThatTheStoryLimits) {
     test::frames(11);
     CHECK_EQUAL(shownTier, 2);
     CHECK_EQUAL(together.isLocked, 1);
+}
+
+TEST(makesIntimacyReadyAndSetsHomeWaypoint) {
+    using ClearCondition = test::Recorded<menu::natives::conditionClear>;
+    using ClearDrunk = test::Recorded<menu::natives::pedClearDrunk>;
+    using Waypoint = test::Recorded<menu::natives::setWaypoint>;
+    using Gain = test::Recorded<menu::natives::relationshipGain>;
+    test::start();
+    together = {.max = 50, .min = 0, .isLocked = 1};
+    points = 20;
+    shownTier = -1;
+    ClearCondition::use();
+    ClearDrunk::use();
+    Waypoint::use();
+    Gain::use();
+    test::put(menu::addresses::relationship, &togetherPointer);
+    test::put(
+        menu::natives::relationshipPoints,
+        +[](NativeContext *context) { context->result[0].f = static_cast<float>(points); });
+    test::put(
+        menu::natives::relationshipSetPoints, +[](NativeContext *context) {
+            const int32_t wanted = firstOf(context);
+            if (together.isLocked == 0 && wanted <= together.max && wanted >= together.min) {
+                points = wanted;
+            }
+        });
+    test::put(
+        menu::natives::relationshipSetTier,
+        +[](NativeContext *context) { shownTier = together.isLocked == 0 ? firstOf(context) : -1; });
+    test::put(menu::natives::relationshipSetMax, +[](NativeContext *context) { together.max = firstOf(context); });
+    test::put(menu::natives::relationshipSetMin, +[](NativeContext *context) { together.min = firstOf(context); });
+    test::put(menu::natives::relationshipState, +[](NativeContext *context) { context->result[0].i = 1; });
+    test::put(
+        menu::natives::conditionActive, +[](NativeContext *context) {
+            const auto hash = static_cast<uint32_t>(context->args[0].u);
+            context->result[0].u = hash == 0x710bcfe7U || hash == 0x954f931dU ? 1 : 0;
+        });
+    test::put(menu::natives::locationClosest, +[](NativeContext *context) { context->result[0].u = 7; });
+    test::put(
+        menu::natives::locationPlace, +[](NativeContext *context) {
+            const Vec3 home = {.x = 120.0F, .y = 340.0F, .z = 12.0F};
+            const Handle packed = __builtin_bit_cast(Handle, home);
+            context->result[0].u = packed.lo;
+            context->result[1].u = packed.hi;
+        });
+    test::put(menu::natives::statModeActive, +[](NativeContext *context) { context->result[0].u = 1; });
+    test::putRest(needs<intimacyNeeds>);
+    test::openMenu();
+    CHECK(rows::choose("Story & progress"));
+    /* First asks Yes/No; No changes nothing. */
+    CHECK(rows::choose("Intimacy ready"));
+    CHECK(test::shows(">Make intimacy ready?<"));
+    CHECK(rows::choose("No"));
+    CHECK_EQUAL(points, 20);
+    CHECK_EQUAL(ClearCondition::count, 0);
+    CHECK_EQUAL(Waypoint::count, 0);
+
+    /* Confirming Yes applies everything and schedules follow-up nudges. */
+    CHECK(rows::choose("Intimacy ready"));
+    CHECK(rows::choose("Yes"));
+    CHECK_EQUAL(points, 100);
+    CHECK_EQUAL(ClearCondition::count, 2);
+    CHECK_EQUAL(ClearDrunk::count, 1);
+    CHECK_EQUAL(Waypoint::count, 1);
+    CHECK(test::game.message.find("BLIP_EMOJI_INTIMACY_ACTION_01_STATIC") != std::string::npos);
+    for (int32_t i = 0; i < 25; i++) {
+        test::game.clock += 100'000;
+        test::frame();
+    }
+    CHECK_EQUAL(Gain::count, 2);
+}
+
+TEST(keepsTheChosenRatingsOfTheBody) {
+    openLucia();
+    test::putRest(needs<bodyRatingNeeds>);
+    test::frame();
+    uint32_t &type = lucia().unknown2[0];
+    uint32_t &fat = lucia().unknown2[1];
+    uint32_t &shown = objectOf(Character::Lucia).unknown5[2];
+    type = 6; /* Medium muscle with High fat */
+    fat = 2;
+    shown = 6;
+    change("Muscle rating", buttons::padRight, 4); /* Max, and the fat stays the game's */
+    test::frames(31);
+    CHECK_EQUAL(type, 14U);
+    CHECK_EQUAL(fat, 2U);
+    CHECK_EQUAL(shown, 14U);
+    CHECK_EQUAL(keptBodyTypes[0], 14);
+
+    type = 7; /* the game worked it out again, with more fat */
+    fat = 3;
+    test::frames(31);
+    CHECK_EQUAL(type, 15U);
+    CHECK_EQUAL(fat, 3U);
+    CHECK_EQUAL(shown, 15U);
+
+    change("Body fat rating", buttons::padRight); /* Low */
+    test::frames(31);
+    CHECK_EQUAL(type, 12U);
+    CHECK_EQUAL(fat, 0U);
+    CHECK_EQUAL(shown, 12U);
+    CHECK_EQUAL(of(Character::Jason).data.unknown2[0], 0U);
+
+    change("Muscle rating", buttons::padRight, 2); /* past Max Enhanced, round to the game's own */
+    change("Body fat rating", buttons::padLeft);
+    type = 5;
+    fat = 1;
+    test::frames(31);
+    CHECK_EQUAL(type, 5U);
+    CHECK_EQUAL(shown, 12U);
+    CHECK_EQUAL(keptBodyTypes[0], BodyRating::noType);
+}
+
+TEST(enhancedMuscleIsOneBodyType) {
+    openLucia();
+    test::putRest(needs<bodyRatingNeeds>);
+    test::frame();
+    uint32_t &type = lucia().unknown2[0];
+    uint32_t &fat = lucia().unknown2[1];
+    uint32_t &shown = objectOf(Character::Lucia).unknown5[2];
+    const auto strength = Fitness::of(Character::Lucia).read(Skill::Strength).level;
+    type = 7; /* Medium muscle with Max fat */
+    fat = 3;
+    shown = 7;
+    change("Muscle rating", buttons::padLeft); /* the last one */
+    test::frames(31);
+    CHECK_EQUAL(type, 16U);
+    CHECK_EQUAL(fat, 0U);
+    CHECK_EQUAL(shown, 16U);
+    CHECK_EQUAL(Fitness::of(Character::Lucia).read(Skill::Strength).level, strength);
+
+    change("Body fat rating", buttons::padRight, 4); /* there is no such type with more fat */
+    test::frames(31);
+    CHECK_EQUAL(type, 16U);
+    CHECK_EQUAL(fat, 0U);
+
+    change("Muscle rating", buttons::padLeft); /* Max, and the chosen fat counts again */
+    test::frames(31);
+    CHECK_EQUAL(type, 15U);
+    CHECK_EQUAL(fat, 3U);
+}
+
+TEST(leavesEnhancedMuscleWithOneRatingAlone) {
+    constexpr int32_t enhanced = BodyRating::enhancedType;
+    CHECK_EQUAL((BodyRating{.muscle = 1}.typeWith(enhanced)), 0);
+    CHECK_EQUAL((BodyRating{.fat = 4}.typeWith(enhanced)), enhanced);
+    CHECK_EQUAL((BodyRating{.fat = 4}.typeWith(enhanced + 1)), BodyRating::noType);
+    CHECK_EQUAL((BodyRating{}.typeWith(enhanced)), BodyRating::noType);
+}
+
+TEST(savesTheRatingsOfEachCharacter) {
+    openLucia();
+    test::putRest(needs<bodyRatingNeeds>);
+    test::frame();
+    change("Muscle rating", buttons::padRight, 4);
+    change("Body fat rating", buttons::padRight, 2);
+    test::press(buttons::circle);
+    CHECK(rows::choose("Jason"));
+    change("Muscle rating", buttons::padLeft); /* from the game's own to the last one */
+    test::press(test::openCombo);
+    const std::string &saved = test::game.saved;
+    CHECK(saved.find("muscle_rating_lucia=4\n") != std::string::npos);
+    CHECK(saved.find("fat_rating_lucia=2\n") != std::string::npos);
+    CHECK(saved.find("muscle_rating_jason=4\n") != std::string::npos);
+    CHECK(saved.find("fat_rating_jason=0\n") != std::string::npos);
 }

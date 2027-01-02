@@ -46,7 +46,7 @@ class PropSpawner {
         }
         ready_ = ready;
         step_ = Step::LoadingModel;
-        started_ = frameNumber();
+        started_ = pacedFrames();
         requestModel(request.model);
         return true;
     }
@@ -55,7 +55,7 @@ class PropSpawner {
         if (step_ == Step::Idle) {
             return;
         }
-        if (frameNumber() - started_ > waitFrames) {
+        if (pacedFrames() - started_ > waitFrames) {
             finish({});
         } else if (step_ == Step::LoadingModel && isModelLoaded(request_.model)) {
             if (create()) {
@@ -69,6 +69,15 @@ class PropSpawner {
     }
 
     void reset() { step_ = Step::Idle; }
+
+    [[nodiscard]] bool isBusy() const { return step_ != Step::Idle; }
+
+    void stop() {
+        if (step_ != Step::Idle) {
+            releaseModel(request_.model);
+            step_ = Step::Idle;
+        }
+    }
 
   private:
     enum class Step : uint8_t { Idle, LoadingModel, WaitingForObject };
@@ -169,6 +178,10 @@ Vec3 readCorner(uintptr_t address) {
     return corner;
 }
 
+Bounds boundsIn(uintptr_t info) {
+    return info ? Bounds{.min = readCorner(info + 0x30), .max = readCorner(info + 0x40)} : Bounds{};
+}
+
 } // namespace
 
 bool requestProp(const PropRequest &request, PropReady ready) {
@@ -179,16 +192,24 @@ void updatePropSpawning() {
     spawner.update();
 }
 
+bool isPropSpawning() {
+    return spawner.isBusy();
+}
+
 void resetPropSpawning() {
     spawner.reset();
 }
 
+void stopPropSpawning() {
+    spawner.stop();
+}
+
 Bounds propBounds(const Entity &prop) {
-    const uintptr_t archetype = archetypeOf(prop.object());
-    if (!archetype) {
-        return {};
-    }
-    return {.min = readCorner(archetype + 0x30), .max = readCorner(archetype + 0x40)};
+    return boundsIn(archetypeOf(prop.object()));
+}
+
+Bounds modelBounds(uint64_t model) {
+    return boundsIn(modelInfo(model));
 }
 
 } // namespace ol

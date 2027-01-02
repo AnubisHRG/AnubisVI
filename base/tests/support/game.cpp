@@ -3,10 +3,12 @@
 #include "fake_gfx.hpp"
 #include "fake_natives.hpp"
 
+#include "core/notice.hpp"
 #include "core/play.hpp"
 #include "core/view.hpp"
 #include "ol/game.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace ol::test {
@@ -24,6 +26,7 @@ uint64_t readClock() {
 void showHelpBox(uintptr_t manager, const char *text) {
     if (manager == reinterpret_cast<uintptr_t>(game.helpManager)) {
         game.help = text;
+        game.message = text;
         game.helpCalls++;
     }
     if (game.onHelp) {
@@ -31,18 +34,21 @@ void showHelpBox(uintptr_t manager, const char *text) {
     }
 }
 
-/* Whether the cursor is on the row with this label. */
-bool isSelected(const char *label) {
+/* The row under the cursor, or nullptr. */
+const ViewRow *selectedRow() {
     static View view;
     if (!copyView(view) || !view.menuOpen) {
-        return false;
+        return nullptr;
     }
-    for (int32_t i = 0; i < view.rowCount; i++) {
-        if (view.rows[i].selected) {
-            return std::strcmp(view.rows[i].label, label) == 0;
-        }
-    }
-    return false;
+    const ViewRow *const begin = view.rows;
+    const ViewRow *const end = begin + view.rowCount;
+    const ViewRow *const row = std::find_if(begin, end, [](const ViewRow &each) { return each.selected; });
+    return row != end ? row : nullptr;
+}
+
+bool isSelected(const char *label) {
+    const ViewRow *const row = selectedRow();
+    return row && std::strcmp(row->label, label) == 0;
 }
 
 void putOffsets() {
@@ -58,6 +64,7 @@ void putOffsets() {
     put(natives::drawTexture, fake::drawTexture);
     put(addresses::textureRequest, fake::requestTexture);
     put(addresses::textureRelease, fake::releaseTexture);
+    put(addresses::objectNumber, +[](uint32_t *number) { *number = 1; }); /* a script is running */
     put(
         natives::frameCount,
         +[](NativeContext *context) { context->result[0].u = static_cast<uint32_t>(game.frameIndex); });
@@ -80,12 +87,18 @@ void putOffsets() {
 void putRest(const OffsetId *needs) {
     for (; needs->index != 0; needs++) {
         if (!needs->isKnown()) {
-            put(*needs, +[](NativeContext * /*context*/) {});
+            put(*needs, +[](NativeContext * /*context*/) -> uintptr_t { return 0; });
         }
     }
 }
 
-void startWithoutHud(const char *settings) {
+OwnTheme ownTheme(const char *name) {
+    OwnTheme theme = {.name = {}, .look = builtInThemes[0].look};
+    copyText(theme.name, name);
+    return theme;
+}
+
+void startWithoutHud(const char *settings, List<const OwnTheme> themes) {
     delete game.hud;
     game = {};
     game.player = &game;
@@ -93,6 +106,8 @@ void startWithoutHud(const char *settings) {
     fake::reset();
     shared = {};
     shared.magic = SharedBlock::expectedMagic;
+    shared.themes.count = themes.size();
+    std::copy(themes.begin(), themes.end(), shared.themes.themes);
 
     Host &host = game.host;
     putOffsets();
@@ -112,8 +127,8 @@ void startWithoutHud(const char *settings) {
     }
 }
 
-void start(const char *settings) {
-    startWithoutHud(settings);
+void start(const char *settings, List<const OwnTheme> themes) {
+    startWithoutHud(settings, themes);
     game.hud = new FakeMovie(FakeMovie::hudPath, 10);
     game.isHudVisible = true;
     game.hud->render(FakeMovie::readyRenders);
@@ -121,17 +136,29 @@ void start(const char *settings) {
 
 uint32_t frame(uint32_t buttons) {
     const uint32_t saves = shared.settingsSequence;
-    const PadAnswer answer = ol_core_pad(buttons, 0, 0, game.rightStick.x, game.rightStick.y);
+    const PadAnswer answer =
+        ol_core_pad(buttons, game.leftStick.x, game.leftStick.y, game.rightStick.x, game.rightStick.y, 0);
     game.seenStick = {
         .x = static_cast<int8_t>(answer.rightX - 128),
         .y = static_cast<int8_t>(answer.rightY - 128),
+    };
+    game.seenLeftStick = {
+        .x = static_cast<int8_t>(answer.leftX - 128),
+        .y = static_cast<int8_t>(answer.leftY - 128),
     };
     game.frameIndex++;
     shared.cpuTemperature = game.cpuTemperature;
     shared.chipTemperature = game.chipTemperature;
     shared.fanSpeed = game.fanSpeed;
+    shared.update.newest = game.newestVersion;
     fake::drawList().count = 0;
     ol_core_tick();
+    const char *const notice = currentNotice();
+    const std::string text = notice ? notice : "";
+    if (!text.empty() && text != game.notice) {
+        game.message = text;
+    }
+    game.notice = text;
     if (game.isHudVisible) {
         game.hud->render(1);
     }
@@ -175,6 +202,21 @@ bool select(const char *label) {
         press(buttons::padDown);
     }
     return false;
+}
+
+uint32_t selectedSample() {
+    const ViewRow *const row = selectedRow();
+    return row ? row->sample : noColor;
+}
+
+bool hasDot(const char *label) {
+    static View view;
+    if (!copyView(view) || !view.menuOpen) {
+        return false;
+    }
+    const auto isIt = [label](const ViewRow &row) { return row.hasDot && std::strcmp(row.label, label) == 0; };
+    return std::any_of(view.rows, view.rows + view.rowCount, isIt) ||
+           std::any_of(view.categories, view.categories + view.categoryCount, isIt);
 }
 
 bool choose(const char *label) {

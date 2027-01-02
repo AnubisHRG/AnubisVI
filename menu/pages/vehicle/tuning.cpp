@@ -112,7 +112,7 @@ template <int32_t size> void paint(const PartSlot (&layers)[size], const uint32_
     if (const Vehicle vehicle = Player::current().lastVehicle()) {
         fitAll(vehicle, layers, parts);
     } else {
-        showHelp("Get in a vehicle first.");
+        showProblem("Get in a vehicle first.");
     }
 }
 
@@ -128,6 +128,7 @@ void openPages(const Page & /*page*/) {
         colourItems[used++] =
             Action(colour.name, [](const Item &item) { paint(paintLayers, item.context<PaintColour>().parts); })
                 .with(&colour)
+                .color(colour.color)
                 .needs(needs<Vehicle::partNeeds>);
     }
     colourPage = {.title = "Colour", .items = {colourItems, used}};
@@ -149,8 +150,8 @@ constexpr Item items[] = {
     Section("Rainbow"),
     Toggle("Rainbow paint", rainbow)
         .needs(needs<Vehicle::partNeeds>)
-        .about("The car you drive changes colour all the time; it keeps the last one"),
-    Number("Rainbow speed", rainbowSpeed, speedRange),
+        .about("The vehicle you drive changes colour all the time; it keeps the last one"),
+    Number("Rainbow speed", rainbowSpeed, speedRange).partOf(rainbow).about("How fast the colours change"),
 };
 
 } // namespace

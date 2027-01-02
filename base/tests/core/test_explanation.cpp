@@ -36,7 +36,7 @@ class ShownPage {
     }
 
     void render() {
-        publishView(navigation_, config.theme);
+        publishView(navigation_, config.theme, updateMovement(navigation_, config.theme, Navigation::usualFrame));
         movie_.render(1);
     }
 
@@ -138,12 +138,13 @@ TEST(explanationsStandUnderTheMenu) {
     CHECK_EQUAL(stripOf(5).width, panel.frame.width);
 
     config.theme.hints = static_cast<int32_t>(HintPlace::Off);
-    CHECK(stripOf(5).y > panel.frame.bottom());
+    CHECK(stripOf(5).y > Panel(config.theme, 5).frame.bottom());
     CHECK(stripOf(5).y < panel.hints.bottom());
 }
 
 TEST(explanationsStandAboveALongMenu) {
     test::startWithoutHud();
+    config.theme.offsetY = 40;
     const Panel panel(config.theme, 19);
     CHECK(stripOf(19).bottom() < panel.frame.y);
     CHECK_EQUAL(stripOf(19, highest / 2.0F).bottom(), stripOf(19).bottom());

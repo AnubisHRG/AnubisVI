@@ -23,6 +23,10 @@ inline constexpr int32_t mostWeaponVariants = 200;
  * page opens and not in every frame. */
 List<const WeaponVariant> weaponVariants(List<WeaponVariant> room);
 
+/* An ordinary weapon with all its parts, as the gun shop sells it, or an empty one. For a weapon that is
+ * not right when it is given by its name. */
+WeaponVariant shopVariantOf(Weapon weapon);
+
 /* In the player's language, or nullptr: a few have no name. Do not keep it, like any gameText. */
 const char *nameOf(const WeaponVariant &variant);
 

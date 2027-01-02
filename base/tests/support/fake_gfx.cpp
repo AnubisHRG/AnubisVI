@@ -29,6 +29,7 @@ constexpr size_t valueSize = 0x30;
 
 uint64_t lastObject;
 std::set<uint64_t> loaders;
+bool hasPlainFill; /* what is drawn now */
 
 /* The engine links the values it returns objects in by address, so they must stay where they are. */
 std::map<const uint8_t *, uint64_t> linked;
@@ -83,6 +84,11 @@ int32_t countMovedValues() {
     return moved;
 }
 
+void noteCall(const void *context) {
+    fakeGfx.lastContext = context;
+    fakeGfx.calls++;
+}
+
 double textWidthOf(std::string_view html) {
     if (fakeGfx.letterWidth == 0.0) {
         return fakeGfx.textWidth;
@@ -107,7 +113,7 @@ uint8_t invoke(void *context, gfx::Value *result, const char *name, const gfx::V
         loaders.insert(lastObject);
         fakeGfx.loaders++;
     }
-    fakeGfx.lastContext = context;
+    noteCall(context);
     return success;
 }
 
@@ -122,26 +128,28 @@ uint8_t setMember(void *context, uint64_t object, const char *member, gfx::Value
     if (type == numberType) {
         fakeGfx.objects[object].numbers[member] = readData<double>(value);
     }
-    if (name == "redMultiplier") {
-        fakeGfx.tint[0] = readData<double>(value);
-    } else if (name == "greenMultiplier") {
-        fakeGfx.tint[1] = readData<double>(value);
-    } else if (name == "blueMultiplier") {
-        fakeGfx.tint[2] = readData<double>(value);
-    } else if (name == "url") {
+    constexpr const char *parts[] = {"red", "green", "blue"};
+    for (int32_t i = 0; i < 3; i++) {
+        if (name == std::string(parts[i]) + "Multiplier") {
+            fakeGfx.tint[i].factor = readData<double>(value);
+        } else if (name == std::string(parts[i]) + "Offset") {
+            fakeGfx.tint[i].offset = readData<double>(value);
+        }
+    }
+    if (name == "url") {
         fakeGfx.url = readData<const char *>(value);
     } else if (name == "htmlText") {
         fakeGfx.objects[object].html = readData<const char *>(value);
         fakeGfx.text.append(fakeGfx.objects[object].html).append("\n");
     }
-    fakeGfx.lastContext = context;
+    noteCall(context);
     fakeGfx.draws++;
     return success;
 }
 
 uint8_t getVariable(void *context, gfx::Value * /*out*/, const char *name, uint32_t /*a*/, uint32_t /*b*/,
                     uint32_t /*c*/) {
-    fakeGfx.lastContext = context;
+    noteCall(context);
     if (std::string_view(name) != "root") {
         return success;
     }
@@ -167,7 +175,7 @@ uint8_t getMember(void *context, uint64_t object, const char *member, gfx::Value
     } else {
         returnObject(out);
     }
-    fakeGfx.lastContext = context;
+    noteCall(context);
     return success;
 }
 
@@ -210,6 +218,13 @@ uint8_t invokeMember(void *context, uint64_t object, gfx::Value *result, const c
         fakeGfx.objects[object].drawn.clear();
     } else if (name.starts_with("draw")) {
         fakeGfx.objects[object].drawn.emplace_back(name);
+        if (name == "drawRoundRect" && hasPlainFill) {
+            const auto number = [args](size_t place) {
+                return readData<double>(reinterpret_cast<const uint8_t *>(args) + (place * valueSize));
+            };
+            fakeGfx.rounds.push_back(
+                {.color = fakeGfx.fills.back(), .x = number(0), .width = number(2), .height = number(3)});
+        }
     }
     const bool isLoader = loaders.contains(object);
     fakeGfx.loads += isLoader && name == "load" ? 1 : 0;
@@ -217,8 +232,15 @@ uint8_t invokeMember(void *context, uint64_t object, gfx::Value *result, const c
     if (name == "initializePress") {
         fakeGfx.buttonIcons.push_back(static_cast<int32_t>(readData<double>(args)));
     }
-    fakeGfx.gradients += name == "beginGradientFill" ? 1 : 0;
-    fakeGfx.lastContext = context;
+    if (name == "beginGradientFill") {
+        fakeGfx.gradients++;
+        hasPlainFill = false;
+    }
+    if (name == "beginFill") {
+        hasPlainFill = true;
+        fakeGfx.fills.push_back(static_cast<uint32_t>(readData<double>(args)));
+    }
+    noteCall(context);
     return success;
 }
 
@@ -267,9 +289,13 @@ void FakeMovie::render(int32_t times) {
     for (int32_t i = 0; i < times; i++) {
         fakeGfx.text.clear();
         fakeGfx.gradients = 0;
+        fakeGfx.calls = 0;
+        fakeGfx.fills.clear();
+        fakeGfx.rounds.clear();
         ol_core_render(holder_);
     }
     fakeGfx.movedValues = countMovedValues();
+    fakeGfx.keptValues = static_cast<int32_t>(linked.size());
 }
 
 void FakeMovie::replaceWith(FakeMovie *next) {
@@ -302,8 +328,11 @@ void installFakeGfx(Host &host) {
     test::put(addresses::gfxInvokeMember, invokeMember);
     test::put(addresses::gfxRelease, release);
     putLayout();
-    host.header = {.data = data, .width = 2, .height = 2};
-    host.footer = host.header;
+    for (const char *name : {"Red", "Green"}) { /* two of the themes of the test menu */
+        HeaderPicture &header = host.headers[name[0] == 'R' ? 0 : 1];
+        copyText(header.name, name);
+        header.picture = {.data = data, .width = 2, .height = 2};
+    }
 }
 
 } // namespace ol

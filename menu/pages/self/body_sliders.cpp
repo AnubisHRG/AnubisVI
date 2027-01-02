@@ -1,6 +1,7 @@
 #include "self/body_sliders.hpp"
 
 #include "common/shapes.hpp"
+#include "self/borrowed_look.hpp"
 
 using namespace ol;
 
@@ -119,6 +120,20 @@ class Body {
         }
     }
 
+    void clear(const Player &player) {
+        const BodyShapes shapes(player);
+        if (!shapes) {
+            return;
+        }
+        for (const SliderShapes &slider : sliderShapes) {
+            ChangedValue(&values)[2] = values_[static_cast<int32_t>(slider.slider)];
+            clearShape(shapes, slider.more, values[0]);
+            if (slider.less != none) {
+                clearShape(shapes, slider.less, values[1]);
+            }
+        }
+    }
+
   private:
     [[nodiscard]] float amountOf(const SliderShapes &slider) {
         int32_t percent = changes_[slider.slider];
@@ -141,20 +156,30 @@ class Body {
         }
     }
 
+    static void clearShape(const BodyShapes &shapes, uint32_t name, ChangedValue &value) {
+        float now = 0.0F;
+        if (shapes.get(name, now) && now != 0.0F) {
+            shapes.set(name, 0.0F);
+        }
+        value = {};
+    }
+
     /* The length of the object's own axes, next to the two that are not its right side. The game keeps what is added
      * to the normal size. */
     void applySize(uintptr_t object) {
         constexpr uintptr_t objectSize = 0x5c;
         constexpr uintptr_t objectHeight = 0x6c;
-        constexpr int32_t normalPercent = 100;
-        const float more = static_cast<float>(changes_.size - normalPercent) / 100.0F;
+        constexpr float normalPercent = 100.0F;
+        const float part = static_cast<float>(changes_.size) / normalPercent;
+        const float borrowed = borrowedHeight();
         const uintptr_t addresses[] = {object + objectSize, object + objectHeight};
         for (int32_t i = 0; i < count(addresses); i++) {
-            if (!sizes_[i].isChanged() && more == 0.0F) {
+            if (!sizes_[i].isChanged() && part == 1.0F && borrowed == 0.0F) {
                 continue;
             }
             const auto now = memory::read<float>(addresses[i]);
-            const float next = sizes_[i].change(now, (1.0F + sizes_[i].normal(now)) * more);
+            const float own = 1.0F + sizes_[i].normal(now);
+            const float next = sizes_[i].change(now, ((borrowed != 0.0F ? borrowed : own) * part) - own);
             if (next != now) {
                 memory::write<float>(addresses[i], next);
             }
@@ -208,6 +233,12 @@ int32_t characterOf(uint64_t model) {
 int32_t playerCharacter() {
     const Player player = Player::current();
     return player ? characterOf(player.model()) : noCharacter;
+}
+
+void clearBodyShape() {
+    if (const int32_t character = playerCharacter(); character != noCharacter) {
+        bodies[character].clear(Player::current());
+    }
 }
 
 const Feature bodySlidersFeature = {.init = reset, .frame = frame};

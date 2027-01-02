@@ -66,26 +66,21 @@ class CodeWriter {
 
 } // namespace
 
-MachineCode frameTrampoline(uint64_t lockAcquire, uint64_t tick) {
-    CodeWriter code;
-    code.bytes({0x48, 0x83, 0xec, 0x08}); /* sub rsp, 8 (aligns the stack for the calls) */
-    code.call(lockAcquire);               /* rdi still has the lock */
-    code.call(tick);
-    code.bytes({0x48, 0x83, 0xc4, 0x08}); /* add rsp, 8 */
-    code.bytes({0xc3});                   /* ret */
-    return code.take();
-}
-
-MachineCode padTrampoline(uint64_t previous, uint64_t corePad) {
+MachineCode padTrampoline(uint64_t previous, uint64_t coreExternalPad, uint64_t corePad) {
     CodeWriter code;
     code.bytes({0x53});             /* push rbx */
     code.bytes({0x41, 0x54});       /* push r12 */
     code.bytes({0x41, 0x55});       /* push r13 */
-    code.bytes({0x48, 0x89, 0xf3}); /* mov rbx, rsi (the controller's state) */
+    code.bytes({0x41, 0x89, 0xfc}); /* mov r12d, edi (which controller) */
+    code.bytes({0x48, 0x89, 0xf3}); /* mov rbx, rsi (its state) */
     code.call(previous);
     code.bytes({0x41, 0x89, 0xc5}); /* mov r13d, eax (the result) */
     code.bytes({0x85, 0xc0});       /* test eax, eax */
     const CodeWriter::Jump failed = code.jumpIfNotZero();
+
+    code.bytes({0x48, 0x89, 0xdf}); /* mov rdi, rbx */
+    code.bytes({0x44, 0x89, 0xe6}); /* mov esi, r12d */
+    code.call(coreExternalPad);
 
     code.bytes({0x8b, 0x3b});                   /* mov edi, [rbx] (the buttons) */
     code.bytes({0x0f, 0xb6, 0x73, 0x04});       /* movzx esi, byte [rbx+4] (the sticks) */
@@ -96,12 +91,13 @@ MachineCode padTrampoline(uint64_t previous, uint64_t corePad) {
     code.bytes({0x83, 0xe9, 0x80});             /* sub ecx, 0x80 */
     code.bytes({0x44, 0x0f, 0xb6, 0x43, 0x07}); /* movzx r8d, byte [rbx+7] */
     code.bytes({0x41, 0x83, 0xe8, 0x80});       /* sub r8d, 0x80 */
+    code.bytes({0x45, 0x89, 0xe1});             /* mov r9d, r12d */
     code.call(corePad);
     code.bytes({0x89, 0xc1});             /* mov ecx, eax */
     code.bytes({0xf7, 0xd1});             /* not ecx */
     code.bytes({0x21, 0x0b});             /* and [rbx], ecx (hides these buttons from the game) */
     code.bytes({0x48, 0xc1, 0xe8, 0x20}); /* shr rax, 32 */
-    code.bytes({0x66, 0x89, 0x43, 0x06}); /* mov [rbx+6], ax (the right stick) */
+    code.bytes({0x89, 0x43, 0x04});       /* mov [rbx+4], eax (the sticks) */
 
     code.land(failed);
     code.bytes({0x44, 0x89, 0xe8}); /* mov eax, r13d */
@@ -210,14 +206,14 @@ MachineCode codeTrampoline(uint64_t routine, std::span<const uint8_t> replaced, 
 }
 
 MachineCode sharedMemoryStub(const SharedMemoryCalls &calls, const SharedMemoryName &name, uint64_t place,
-                             uint32_t size, uint64_t lockAcquire) {
+                             uint32_t size, uint64_t next) {
     constexpr uint32_t openReadWrite = 2;
     constexpr uint32_t mapReadWrite = 3;
     constexpr uint32_t sharedAtFreePlace = 0x91; /* MAP_SHARED | MAP_FIXED | MAP_NO_OVERWRITE */
     constexpr uint32_t errorsStart = 0xfffff000; /* mmap returns -1 to -4095 when it fails */
     CodeWriter code;
-    code.bytes({0x53}); /* push rbx */
-    code.bytes({0x57}); /* push rdi (the lock) */
+    code.bytes({0x53});             /* push rbx */
+    code.bytes({0x57, 0x56, 0x52}); /* push rdi, rsi, rdx (the arguments) */
     code.loadRax(std::bit_cast<uint64_t>(name));
     code.bytes({0x50});             /* push rax (this also aligns the stack for the calls) */
     code.bytes({0x48, 0x89, 0xe7}); /* mov rdi, rsp */
@@ -243,9 +239,9 @@ MachineCode sharedMemoryStub(const SharedMemoryCalls &calls, const SharedMemoryN
 
     code.land(failed);
     code.bytes({0x48, 0x83, 0xc4, 0x08}); /* add rsp, 8 */
-    code.bytes({0x5f});                   /* pop rdi */
+    code.bytes({0x5a, 0x5e, 0x5f});       /* pop rdx, rsi, rdi */
     code.bytes({0x5b});                   /* pop rbx */
-    code.loadRax(lockAcquire);
+    code.loadRax(next);
     code.bytes({0xff, 0xe0}); /* jmp rax */
     return code.take();
 }

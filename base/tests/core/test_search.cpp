@@ -7,6 +7,7 @@
 #include "core/search.hpp"
 
 #include <algorithm>
+#include <utility>
 
 using namespace ol;
 using fake::Keyboard;
@@ -46,6 +47,37 @@ TEST(aFoundRowWorks) {
     const bool before = test::flag;
     test::press(buttons::cross);
     CHECK_EQUAL(test::flag, !before);
+}
+
+TEST(l3GoesToTheOwnPlaceOfAFoundRow) {
+    startWithKeyboard();
+    searchFor("comet");
+    CHECK(test::shows(">Go to<"));
+    test::press(buttons::l3);
+    CHECK(!test::shows(">Search: comet<"));
+    CHECK_EQUAL(selectedItem()->label(), "Comet");
+    CHECK(!test::shows(">Go to<"));
+    test::press(buttons::circle);
+    CHECK(test::shows("Garage"));
+    test::press(buttons::circle);
+    CHECK(test::shows("Main Page"));
+}
+
+TEST(l3GoesToARowThatOpensAPageAndNotIntoIt) {
+    startWithKeyboard();
+    searchFor("fast");
+    test::press(buttons::l3);
+    CHECK_EQUAL(selectedItem()->label(), "Fast (2)");
+    test::press(buttons::circle);
+    CHECK(test::shows("Main Page"));
+}
+
+TEST(l3DoesNothingWithoutAFoundRow) {
+    startWithKeyboard();
+    searchFor("xyz");
+    CHECK(!test::shows(">Go to<"));
+    test::press(buttons::l3);
+    CHECK(test::shows(">Nothing found<"));
 }
 
 TEST(aFoundRowKeepsItsPicture) {
@@ -175,6 +207,69 @@ TEST(findsTheEntriesOfACatalog) {
     CHECK_EQUAL(std::string(search(catalogPage, "racer x").items[0].label()), "Nothing found");
 }
 
+TEST(findsRowsByWordsThatTheirLabelDoesNotShow) {
+    static constexpr CatalogEntry cars[] = {
+        {.name = "Sultan", .foundBy = "Karin"},
+        {.name = "Futo GT", .foundBy = "Karin"},
+        {.name = "Karina", .foundBy = "Vapid"},
+        {.name = "Bus"},
+    };
+    static constexpr CatalogGroup made[] = {{.name = "Cars", .entries = cars}};
+    static constexpr Catalog makes = {
+        .groups = made,
+        .choose = [](const CatalogEntry &entry) { chosen = entry.name; },
+        .usesFoundBy = true,
+    };
+    static Page page = {.title = "Spawn"};
+    makes.open(page);
+    const Page &found = search(page, "karin");
+    CHECK_EQUAL(found.items.size(), 4); /* with the name of the group */
+    CHECK_EQUAL(std::string(found.items[1].label()), "Sultan");
+    CHECK_EQUAL(std::string(found.items[2].label()), "Futo GT");
+    CHECK_EQUAL(std::string(found.items[3].label()), "Karina");
+    found.items[2].action()(found.items[2]);
+    CHECK_EQUAL(std::string(chosen), "Futo GT");
+
+    /* Each word may be in either of them. */
+    CHECK_EQUAL(search(page, "KARIN fu").items.size(), 2);
+    CHECK_EQUAL(std::string(search(page, "gt kar").items[1].label()), "Futo GT");
+    CHECK_EQUAL(std::string(search(page, "vapid karin").items[1].label()), "Karina");
+    CHECK_EQUAL(std::string(search(page, "karin bus").items[0].label()), "Nothing found");
+
+    /* Another catalog with the same entries leaves them to that one. */
+    static constexpr Catalog sounds = {.groups = made, .choose = [](const CatalogEntry & /*entry*/) {}};
+    static Page soundPage = {.title = "Sound"};
+    sounds.open(soundPage);
+    CHECK_EQUAL(search(soundPage, "karin").items.size(), 2);
+    CHECK_EQUAL(std::string(search(soundPage, "karin").items[1].label()), "Karina");
+
+    /* With a whole word of them, the rows that only have it in their label come last. */
+    static Page spawnPage;
+    spawnPage = {
+        .title = "Spawn",
+        .opened = [](const Page & /*page*/) { makes.open(spawnPage); },
+        .keepsRows = true,
+    };
+    static constexpr Item above[] = {Info("Karin poster", nullptr), Submenu("Spawn", spawnPage)};
+    static constexpr Page first = {.title = "First", .items = above};
+    const Page &named = search(first, "karin");
+    CHECK_EQUAL(named.items.size(), 6);
+    CHECK_EQUAL(std::string(named.items[0].label()), "Spawn: Cars");
+    CHECK_EQUAL(std::string(named.items[3].label()), "Karina"); /* an entry with its own make */
+    CHECK_EQUAL(std::string(named.items[4].label()), "First");
+    CHECK_EQUAL(std::string(named.items[5].label()), "Karin poster");
+    CHECK_EQUAL(search(first, "futo karin").items.size(), 2);
+    const Page &part = search(first, "kari");
+    CHECK_EQUAL(part.items.size(), 5);
+    CHECK_EQUAL(std::string(part.items[0].label()), "Karin poster");
+
+    static constexpr Item items[] = {Toggle("Flag", test::flag).foundBy("banner ensign"), Info("Other", nullptr)};
+    static constexpr Page plain = {.title = "Plain", .items = items};
+    CHECK_EQUAL(std::string(search(plain, "ensign").items[0].label()), "Flag");
+    CHECK_EQUAL(search(plain, "ensign fl").items.size(), 1);
+    CHECK_EQUAL(std::string(search(plain, "ensign other").items[0].label()), "Nothing found");
+}
+
 /* The groups of a catalog share their rows, so the last one that was searched is not the one of the row. */
 TEST(aFoundEntryOfACatalogIsTheOneThatIsUsed) {
     static Page page = {.title = "Spawn"};
@@ -274,6 +369,18 @@ TEST(findsTheEntriesOfAllLists) {
     CHECK_EQUAL(std::string(sound), "Old bike");
 }
 
+/* The parts are a list in the list of the harbor, before its boats. */
+TEST(findsTheEntriesOfAListInAList) {
+    startWithKeyboard();
+    for (const auto &[name, id] : {std::pair{"anchor", 41U}, std::pair{"canoe", 1031U}}) {
+        test::car = 0;
+        searchFor(name);
+        test::press(buttons::cross);
+        CHECK_EQUAL(test::car, id);
+        test::press(buttons::circle);
+    }
+}
+
 TEST(findsRowsThatAreAlwaysThere) {
     static int32_t value;
     static constexpr IntRange values = {.min = 0, .max = 100, .step = 1, .initial = 0};
@@ -315,4 +422,38 @@ TEST(aSearchLeavesPagesAloneThatHaveToBeOpened) {
     CHECK_EQUAL(found.items.size(), 1);
     CHECK_EQUAL(std::string(found.items[0].label()), "Racers");
     CHECK_EQUAL(openings, 0);
+}
+
+TEST(findsWhatWasUsedLastOnlyOnce) {
+    static LastUsed last;
+    last = {};
+    last.add(bikes[1]);
+    static constexpr CatalogBranch branch = {.groups = groups};
+    Item items[LastUsed::rowCount + 1];
+    last.writeRows(items, catalog, {&branch, 1});
+    items[LastUsed::rowCount] = Info("Old boat", nullptr);
+    const Page page = {.title = "Spawn", .items = items};
+    const Page &found = search(page, "old");
+    CHECK_EQUAL(found.items.size(), 1);
+    CHECK_EQUAL(std::string(found.items[0].label()), "Old boat");
+}
+
+/* So that a list leaves room for the other rows, also when a page before it looks up its values. */
+TEST(aListBelowAPageWithFixedRowsComesLast) {
+    static Page listPage;
+    listPage = {
+        .title = "List",
+        .opened = [](const Page & /*page*/) { catalog.open(listPage); },
+        .keepsRows = true,
+    };
+    static constexpr Item listItems[] = {Submenu("List", listPage)};
+    static constexpr Page fixedPage = {
+        .title = "Fixed", .items = listItems, .opened = [](const Page & /*page*/) {}, .hasFixedRows = true};
+    static constexpr Item items[] = {Submenu("Fixed", fixedPage), Submenu("Racers", loopPage), Section("Racer")};
+    static constexpr Page first = {.title = "First", .items = items};
+    const Page &found = search(first, "racer");
+    CHECK_EQUAL(std::string(found.items[0].label()), "Racers");
+    CHECK_EQUAL(std::string(found.items[found.items.size() - 1].label()), "Racer 500");
+    found.items[found.items.size() - 1].action()(found.items[found.items.size() - 1]);
+    CHECK_EQUAL(std::string(chosen), "Racer 500");
 }

@@ -53,6 +53,15 @@ const Input &padInput();
  * would do its own thing with them too. There is one such rule at a time; hideWhileHeld(0, 0) ends it. */
 void hideWhileHeld(uint32_t holder, uint32_t hidden);
 
+/* The game does not see these buttons in this frame, such as while they steer something of yours. Call it in every
+ * frame in which it should be so; more calls add up. padInput() still has them. */
+void hideButtons(uint32_t buttons);
+
+/* A hidden button stays hidden until the player lets go of it. This gives it to the game before that, such as when a
+ * short press is yours and a long one is not. Only for a button that you hid yourself, or the game sees the press that
+ * closed the menu. Call it in every frame in which it should be so. */
+void returnButtons(uint32_t buttons);
+
 /* The game sees the right stick moved less far in this frame: `part` of the way, up to 1. Small movements stay as they
  * are, so the player can always turn. Call it in every frame in which it should be so. padInput() has the real one. */
 void slowRightStick(float part);
@@ -60,5 +69,23 @@ void slowRightStick(float part);
 /* The game sees the right stick there in this frame, wherever the player holds it. While a camera of yours is shown, a
  * short movement now and then keeps the game from switching to its own idle camera. */
 void pretendRightStick(Stick stick);
+
+/* The whole controller is yours in this frame, such as to steer a camera while the player stays where they are: the
+ * game sees nobody touch it, except for the Options button and pretendRightStick, and the other features find nothing
+ * in padInput(). This returns what is really held, without the buttons that the open menu uses. Call it in every frame
+ * in which it should be so. */
+const Input &takeController();
+
+/* Buttons that something beside the menu uses when all of them are held, such as a program beside the game. */
+struct UsedButtons {
+    uint32_t buttons = 0;
+    const char *user = ""; /* its short name */
+    const char *reason = "Another program uses these buttons";
+};
+
+/* The quick wheel and the hotkeys then leave these alone: the player cannot choose them any more. The wheel stays on
+ * those that it has already, but a hotkey makes room, and rests for as long. A new list takes the place of the last
+ * one. There is room for eight. */
+void keepButtonsFree(List<const UsedButtons> used);
 
 } // namespace ol

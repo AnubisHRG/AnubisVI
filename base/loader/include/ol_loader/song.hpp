@@ -62,7 +62,18 @@ class Song {
     uint32_t missing_ = 0; /* samples that were asked for after the end */
 };
 
-/* The songs in a folder, sorted by name. Those of kinds that are not supported are left out. */
+/* An .m4a song (AAC or Apple Lossless), through FFmpeg when it is built in, else nothing. */
+std::unique_ptr<SongDecoder> openM4a(const std::string &path);
+
+/* The songs in a folder and in album folders under it (two folders deep at most, so
+ * Album/Disc/song.m4a is listed as "Album/Disc/song.m4a"), sorted by that path. Those of
+ * kinds that are not supported are left out, and so are hidden files and folders. */
 std::vector<std::string> songsIn(const std::string &folder);
+
+/* Whether the folder itself, not an album folder under it, has songs. */
+bool hasSongsDirectlyIn(const std::string &folder);
+
+/* Only the songs in the folder itself, for the music folder whose subfolders are stations. */
+std::vector<std::string> songsDirectlyIn(const std::string &folder);
 
 } // namespace ol::loader

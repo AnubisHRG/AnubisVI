@@ -12,8 +12,7 @@ namespace ol::loader {
 using MachineCode = std::vector<uint8_t>;
 
 /* Each calls the routine that the game had there, and the core. */
-MachineCode frameTrampoline(uint64_t lockAcquire, uint64_t tick);
-MachineCode padTrampoline(uint64_t previous, uint64_t corePad);
+MachineCode padTrampoline(uint64_t previous, uint64_t coreExternalPad, uint64_t corePad);
 MachineCode renderTrampoline(uint64_t previous, uint64_t coreRender);
 MachineCode imageTrampoline(uint64_t previous, uint64_t coreImage);
 MachineCode soundTrampoline(uint64_t previous, uint64_t coreSound);
@@ -36,12 +35,12 @@ struct SharedMemoryCalls {
 };
 
 /*
- * Runs in the game on the frame hook's call. It opens the shared memory of that name and maps it at `place`. Then it
- * stores the address at the start of the memory, where the loader sees it. The game may run this many times before the
- * hook is gone: once something is at that place, mapping fails and changes nothing. It goes on to lockAcquire with the
- * original argument, so the call behaves as before.
+ * Runs in the game in place of a routine that it uses in every frame. It opens the shared memory of that name and maps
+ * it at `place`. Then it stores the address at the start of the memory, where the loader sees it. The game may run this
+ * many times before the hook is gone: once something is at that place, mapping fails and changes nothing. It goes on to
+ * that routine, `next`, with up to three arguments, so the call behaves as before.
  */
 MachineCode sharedMemoryStub(const SharedMemoryCalls &calls, const SharedMemoryName &name, uint64_t place,
-                             uint32_t size, uint64_t lockAcquire);
+                             uint32_t size, uint64_t next);
 
 } // namespace ol::loader

@@ -28,8 +28,8 @@ const Feature fallFeature = {.frame = frame};
   there may be no call or jump and nothing with `rip` among them. Nothing else in the function may jump into them.
 - `Next::GoOn` goes on in the game, with the changes that you made to the `Registers`. `Next::Return` leaves the function
   at once, which only works at its very start.
-- A hook stays until the game closes. Install it when its option is first switched on, and let the routine do nothing while
-  the option is off.
+- A hook stays until the game closes or another build takes over. Install it when its option is first switched on, and
+  let the routine do nothing while the option is off.
 - The routine runs in the middle of the game's work, on any of its threads. Read and write memory there, but do not call
   natives or other functions of the game.
-- There is room for 8 hooks.
+- There is room for 16 hooks. `Music::lendPictures()` takes four of them.

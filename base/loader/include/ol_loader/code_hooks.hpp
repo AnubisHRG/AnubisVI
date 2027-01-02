@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include "core/code_hook_box.hpp"
 #include "ol_loader/process.hpp"
 
@@ -17,7 +19,21 @@ class CodeHooks {
 
     void poll() const;
 
+    /* Whether nobody else has changed the same code since. */
+    [[nodiscard]] bool areInPlace() const;
+
+    /* Gives the game its own code back, except where somebody else has changed it. */
+    void remove() const;
+
   private:
+    /* A place in the game's code that leads to a trampoline. */
+    struct Installed {
+        uint64_t place;
+        JumpCode before;
+        JumpCode after;
+    };
+
+    [[nodiscard]] std::vector<Installed> installed() const;
     [[nodiscard]] bool install(const CodeHookBox::Request &request, uint64_t trampoline) const;
 
     Process process_;

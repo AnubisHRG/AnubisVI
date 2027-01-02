@@ -1,6 +1,9 @@
 #include "core/search.hpp"
 
 #include "core/keyboard.hpp"
+#include "core/row_id.hpp"
+#include "core/translation.hpp"
+#include "ol/feature.hpp"
 #include "ol/text.hpp"
 
 namespace ol {
@@ -23,6 +26,16 @@ struct OpenedPages {
     const Page *pages[most] = {};
 
     [[nodiscard]] bool isEmpty() const { return !pages[0]; }
+
+    [[nodiscard]] bool hasList() const {
+        // NOLINTNEXTLINE(readability-use-anyofallof): there is no standard library here
+        for (const Page *page : pages) {
+            if (page && page->keepsRows) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /* Returns false when there is no room for one more. */
     bool add(const Page &page) {
@@ -52,30 +65,28 @@ struct Origin {
 
 Item found[mostRowsFound];
 Origin origins[mostRowsFound]; /* of each row. A heading has no page */
-char labels[mostRowsFound][64];
+LabelRoom<96> labels[mostRowsFound];
 
 Texture pictureOf(const Item &item) {
     const Page *const page = origins[&item - found].page;
     return page && page->picture ? page->picture(item) : Texture{};
 }
 
-Page results = {.title = title, .picture = pictureOf};
-
-/* Takes one letter off a UTF-8 text, in lower case and without its accent. */
-char nextLetter(const char *&text) {
-    constexpr uint8_t accentedLetters = 0xC3; /* the first byte of those in European languages */
-    constexpr char withoutAccents[] = "aaaaaaaceeeeiiiidnooooo ouuuuyty";
-    const char letter = *text++;
-    if (static_cast<uint8_t>(letter) == accentedLetters && *text != '\0') {
-        return withoutAccents[static_cast<uint8_t>(*text++) & 0x1FU];
-    }
-    return letter >= 'A' && letter <= 'Z' ? static_cast<char>(letter - 'A' + 'a') : letter;
+const char *homeOf(const Item &item) {
+    const Page *const page = origins[&item - found].page;
+    return page ? page->title.text() : "";
 }
+
+void writeTitle(TextWriter &out) {
+    out.write("Search: {1}", searched);
+}
+
+Page results = {.title = title, .picture = pictureOf, .writeTitle = writeTitle, .home = homeOf};
 
 /* Whether a text starts with a word, which ends at a space. */
 bool startsWithWord(const char *text, const char *word) {
     while (*word != '\0' && *word != ' ') {
-        if (*text == '\0' || nextLetter(text) != nextLetter(word)) {
+        if (*text == '\0' || nextPlainLetter(text) != nextPlainLetter(word)) {
             return false;
         }
     }
@@ -83,7 +94,7 @@ bool startsWithWord(const char *text, const char *word) {
 }
 
 bool hasWord(const char *text, const char *word) {
-    for (; *text != '\0'; nextLetter(text)) {
+    for (; *text != '\0'; nextPlainLetter(text)) {
         if (startsWithWord(text, word)) {
             return true;
         }
@@ -91,9 +102,15 @@ bool hasWord(const char *text, const char *word) {
     return false;
 }
 
-bool hasAllWords(const char *text, const char *words) {
+/* Each word is in the label, also in the language of the player, or in the words that the item is also found by. */
+bool hasAllWords(const Item &item, const char *words) {
+    char shown[96] = "";
+    if (currentTranslation()) {
+        ShownWriter(shown).append(item.labelText());
+    }
+    const char *const more = item.searchWords() ? item.searchWords() : "";
     while (*words != '\0') {
-        if (*words != ' ' && !hasWord(text, words)) {
+        if (*words != ' ' && !hasWord(item.label(), words) && !hasWord(shown, words) && !hasWord(more, words)) {
             return false;
         }
         while (*words != '\0' && *words != ' ') {
@@ -106,17 +123,58 @@ bool hasAllWords(const char *text, const char *words) {
     return true;
 }
 
-/* A page that has to be opened first may need more than its rows to work. */
-bool canOpen(const Page &page) {
-    return page.keepsRows || page.hasFixedRows;
+/* Whether a text has a word as one of its own, from its first letter to its last. */
+bool hasWholeWord(const char *text, const char *word) {
+    const auto isEnd = [](char letter) { return letter == '\0' || letter == ' '; };
+    while (*text != '\0') {
+        const char *rest = text;
+        const char *wanted = word;
+        while (!isEnd(*wanted) && !isEnd(*rest) && nextPlainLetter(rest) == nextPlainLetter(wanted)) {
+        }
+        if (isEnd(*wanted) && isEnd(*rest)) {
+            return true;
+        }
+        while (!isEnd(*text)) {
+            text++;
+        }
+        while (*text == ' ') {
+            text++;
+        }
+    }
+    return false;
+}
+
+/* Whether a word of the text is a whole one of those that the item is also found by, such as a make. */
+bool isNamedBy(const Item &item, const char *words) {
+    if (!item.searchWords()) {
+        return false;
+    }
+    while (*words != '\0') {
+        if (*words != ' ' && hasWholeWord(item.searchWords(), words)) {
+            return true;
+        }
+        while (*words != '\0' && *words != ' ') {
+            words++;
+        }
+        while (*words == ' ') {
+            words++;
+        }
+    }
+    return false;
 }
 
 /* Goes through a page and the ones below it. Long lists come last, so that they leave room for the other rows. */
 class Finder {
   public:
-    void visitAll(const Page &first) {
+    enum class Rows : uint8_t { All, WithMoreWords, Others };
+
+    /* Adds what it finds below the rows that are there already. */
+    void visitAll(const Page &first, Rows wanted) {
+        wanted_ = wanted;
+        seenCount_ = 0;
+        listCount_ = 0;
         OpenedPages opened;
-        if (first.opened && canOpen(first)) {
+        if (first.opened && isSteady(first)) {
             opened.add(first);
         }
         visit(first, opened);
@@ -132,7 +190,14 @@ class Finder {
 
     [[nodiscard]] int32_t rows() const { return rows_; }
 
+    /* Whether the text names what a found row is also found by. */
+    [[nodiscard]] bool hasNamedRow() const { return hasNamedRow_; }
+
   private:
+    [[nodiscard]] bool isWanted(const Item &item) const {
+        return wanted_ == Rows::All || (wanted_ == Rows::WithMoreWords) == (item.searchWords() != nullptr);
+    }
+
     /* Each list goes to the pages with an `opened` function again, as they have other rows then. */
     void forgetOpened() {
         int32_t kept = 0;
@@ -150,9 +215,16 @@ class Finder {
             return;
         }
         addRowsOf(page, opened);
-        for (const Item &item : page.items) {
-            if (item.kind() == ItemKind::Submenu && item.isAvailable()) {
-                visitBelow(item.page(), opened);
+        for (int32_t row = 0; row < page.items.size(); row++) {
+            const Item &item = page.items[row];
+            if (item.kind() != ItemKind::Submenu || !item.isAvailable()) {
+                continue;
+            }
+            const bool isList = item.page().keepsRows;
+            visitBelow(item.page(), opened);
+            if (isList && page.keepsRows && page.opened) {
+                page.opened(page); /* a list below another one takes its place, also that of its pages */
+                forgetOpened();
             }
         }
     }
@@ -161,9 +233,9 @@ class Finder {
     void visitBelow(const Page &page, OpenedPages opened) {
         if (!page.opened) {
             visit(page, opened);
-        } else if (!canOpen(page)) {
+        } else if (!isSteady(page)) {
             return;
-        } else if (page.keepsRows && opened.isEmpty()) {
+        } else if (page.keepsRows && !opened.hasList()) {
             if (listCount_ < mostLists) {
                 lists_[listCount_++] = &page;
             }
@@ -174,12 +246,14 @@ class Finder {
     }
 
     void addRowsOf(const Page &page, const OpenedPages &opened) {
-        bool hasHeading = &page == start;
+        bool hasHeading = &page == start && rows_ == 0;
         for (int32_t row = 0; row < page.items.size(); row++) {
             const Item &item = page.items[row];
-            if (item.kind() == ItemKind::Section || !hasAllWords(item.label(), searched)) {
+            if (item.isOnlyText() || !item.isThere() || item.isCopy() || !isWanted(item) ||
+                !hasAllWords(item, searched)) {
                 continue;
             }
+            hasNamedRow_ = hasNamedRow_ || isNamedBy(item, searched);
             constexpr int32_t mostAtOnce = 3; /* a heading, a row, and the note at the end */
             if (rows_ + mostAtOnce > mostRowsFound) {
                 if (!isFull_) {
@@ -198,17 +272,19 @@ class Finder {
 
     /* Several lists have groups with the same names. */
     void addHeading(const Page &page, const OpenedPages &opened) {
-        TextWriter heading(labels[rows_]);
-        if (const Page *const list = opened.pages[0]; list && list != &page && list != start) {
-            heading.append(list->title, ": ");
-        }
-        heading.append(page.title);
-        add(Section(heading.text()), {});
+        const Page *const list = opened.pages[0];
+        const RowText heading = labels[rows_].write([&](TextWriter &out) {
+            if (list && list != &page && list != start) {
+                out.append(list->title, ": ");
+            }
+            out.append(page.title);
+        });
+        add(Section(heading), {});
     }
 
     void add(const Item &item, const Origin &origin) {
         const bool isShared = !origin.opened.isEmpty();
-        found[rows_] = isShared ? item.named(TextWriter(labels[rows_]).append(item.label()).text()) : item;
+        found[rows_] = isShared ? item.named(labels[rows_].copy(item.labelText())) : item;
         origins[rows_++] = origin;
     }
 
@@ -230,27 +306,52 @@ class Finder {
     int32_t seenCount_ = 0;
     int32_t listCount_ = 0;
     bool isFull_ = false;
+    Rows wanted_ = Rows::All;
+    bool hasNamedRow_ = false;
     int32_t rows_ = 0;
 };
 
 } // namespace
 
-PageRow originOf(const Page &page, const Item &item) {
-    if (&page != &results) {
-        return {.page = &page, .item = &item};
-    }
+bool isSearchPage(const Page &page) {
+    return &page == &results;
+}
+
+PageRow openFound(const Item &item) {
     const Origin &origin = origins[&item - found];
+    origin.opened.openAll();
     if (!origin.page || !origin.page->items.contains(origin.row)) {
-        return {.page = &page, .item = &item};
+        return {.page = &results, .item = &item};
     }
     return {.page = origin.page, .item = &origin.page->items[origin.row]};
 }
 
-PageRow openOriginOf(const Page &page, const Item &item) {
-    if (&page == &results) {
-        origins[&item - found].opened.openAll();
+/* From one opened page to the next, and then to the row. */
+RowPath pathOfFound(const Item &item) {
+    const PageRow row = openFound(item);
+    if (row.page == &results || !isSteady(*row.page)) {
+        return {};
     }
-    return originOf(page, item);
+    const Page *from = &menuDefinition.firstPage;
+    RowPath path;
+    for (const Page *const page : origins[&item - found].opened.pages) {
+        if (page && !appendWay(*from, *page, path)) {
+            return {};
+        }
+        from = page ? page : from;
+    }
+    if (!appendWay(*from, *row.page, path)) {
+        return {};
+    }
+    char id[rowIdCapacity];
+    TextWriter out(id);
+    writeRowId(out, *row.page, *row.item);
+    return path.with(id);
+}
+
+bool canBeLocated(const Item &item) {
+    const Page *const page = origins[&item - found].page;
+    return page && isSteady(*page);
 }
 
 const char *lastSearch() {
@@ -264,9 +365,16 @@ const Page &search(const Page &page, const char *text) {
         start->opened(*start); /* its rows may have changed since */
     }
     TextWriter(searched).append(text);
-    TextWriter(title).append("Search: ", searched);
+    TextWriter english(title);
+    writeTitle(english);
     Finder finder;
-    finder.visitAll(*start);
+    finder.visitAll(*start, Finder::Rows::All);
+    if (finder.hasNamedRow()) {
+        /* The text names a make or the like: what it stands for goes above the other rows with that word. */
+        finder = {};
+        finder.visitAll(*start, Finder::Rows::WithMoreWords);
+        finder.visitAll(*start, Finder::Rows::Others);
+    }
     if (finder.rows() == 0) {
         found[0] = Info("Nothing found", nullptr);
         origins[0] = {};

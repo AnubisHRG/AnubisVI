@@ -1,5 +1,6 @@
 #include "ol/gfx.hpp"
 
+#include "core/arabic_text.hpp"
 #include "ol/angle.hpp"
 #include "ol/log.hpp"
 #include "ol/native.hpp"
@@ -138,13 +139,25 @@ bool Gradient::create() {
            matrix_.create("flash.geom.Matrix");
 }
 
-void Gradient::setColors(const Accent &accent, double alpha) const {
-    colors_.call("splice", 0.0, 2.0, accent.left, accent.right); /* replaces both elements */
+void Gradient::setColors(const GradientColors &colors, double alpha) const {
+    colors_.call("splice", 0.0, 2.0, colors.left, colors.right); /* replaces both elements */
     alphas_.call("splice", 0.0, 2.0, alpha, alpha);
+}
+
+void Gradient::setFade(uint32_t color, double left, double right) const {
+    colors_.call("splice", 0.0, 2.0, color, color);
+    alphas_.call("splice", 0.0, 2.0, left, right);
 }
 
 void Gradient::place(const Box &box, float turn) const {
     matrix_.call("createGradientBox", box.width, box.height, turn, box.x, box.y);
+}
+
+void Gradient::release() {
+    colors_.release();
+    alphas_.release();
+    ratios_.release();
+    matrix_.release();
 }
 
 bool Tint::create(const Object &object) {
@@ -158,14 +171,24 @@ void Tint::set(double red, double green, double blue) const {
     owner_.set("colorTransform", transform_);
 }
 
-void Tint::set(uint32_t color) const {
-    const auto part = [color](uint32_t shift) { return static_cast<double>((color >> shift) & 0xFFU) / 255.0; };
-    set(part(16), part(8), part(0));
+void Tint::set(uint32_t white, uint32_t black) const {
+    constexpr double most = 255.0;
+    const auto part = [](uint32_t color, uint32_t shift) { return static_cast<double>((color >> shift) & 0xFFU); };
+    const auto factor = [&](uint32_t shift) { return (part(white, shift) - part(black, shift)) / most; };
+    transform_.set("redOffset", part(black, 16));
+    transform_.set("greenOffset", part(black, 8));
+    transform_.set("blueOffset", part(black, 0));
+    set(factor(16), factor(8), factor(0));
 }
 
 void Tint::moveTo(const Object &object) {
     owner_.release();
     owner_.openMember(object, "transform");
+}
+
+void Tint::release() {
+    transform_.release();
+    owner_.release();
 }
 
 /* --- Shapes ---------------------------------------------------------------------------------- */
@@ -257,12 +280,36 @@ void Shape::drawArrow(float x, float y, float width, float height, float thickne
     graphics_.call("endFill");
 }
 
+/* Two bars at 45 degrees that meet at the bottom, the right one twice as long. */
+void Shape::drawCheck(const Box &box, float thickness, uint32_t color, double alpha) const {
+    constexpr float diagonal = 0.70710678F;
+    const float side = thickness * diagonal;
+    const float reach = box.width - side; /* of both bars, from left to right */
+    const float shorter = reach / 3.0F;
+    const float longer = reach - shorter;
+    const float x = box.x + shorter + (side * 0.5F);
+    const float y = box.y + (box.height * 0.5F) + (longer * 0.5F) + (side * 0.5F);
+    graphics_.call("beginFill", color, alpha);
+    graphics_.call("moveTo", x, y);
+    graphics_.call("lineTo", x + longer, y - longer);
+    graphics_.call("lineTo", x + longer - side, y - longer - side);
+    graphics_.call("lineTo", x, y - (2.0F * side));
+    graphics_.call("lineTo", x - shorter + side, y - shorter - side);
+    graphics_.call("lineTo", x - shorter, y - shorter);
+    graphics_.call("endFill");
+}
+
 bool MaskedLayer::create(const Object &parent) {
     if (!Object::create("flash.display.Sprite") || !parent.addChild(*this) || !mask_.create(parent)) {
         return false;
     }
     set("mask", static_cast<const Object &>(mask_));
     return true;
+}
+
+void MaskedLayer::releaseLayer() {
+    mask_.releaseShape();
+    release();
 }
 
 /* --- Text ------------------------------------------------------------------------------------ */
@@ -274,30 +321,104 @@ bool TextShadow::create() {
            filters_.call("push", shadow_);
 }
 
-bool Text::create(const Object &parent, const TextShadow &shadow) {
+void TextShadow::release() {
+    filters_.release();
+    shadow_.release();
+}
+
+bool Text::create(const Object &parent) {
     if (!Object::create("flash.text.TextField")) {
         return false;
     }
+    parent_ = &parent;
     set("embedFonts", true);
     set("wordWrap", false);
     set("multiline", false);
     set("selectable", false);
     set("mouseEnabled", false);
-    setVisible(false);
-    if (!parent.addChild(*this)) {
+    Object::setVisible(false);
+    return parent.addChild(*this);
+}
+
+bool Text::create(const Object &parent, const TextShadow &shadow) {
+    if (!create(parent)) {
         return false;
     }
+    shadow_ = true;
     set("filters", shadow.filters_);
     return true;
 }
 
+void Text::setVisible(bool visible) const {
+    Object::setVisible(visible && !arabic_);
+    if (imageMade_ && (!visible || !arabic_)) {
+        image_.hide();
+    }
+}
+
+void Text::release() {
+    if (imageMade_) {
+        image_.release();
+        imageMade_ = false;
+    }
+    arabic_ = false;
+    Object::release();
+}
+
+void Text::forget() {
+    image_.forget();
+    imageMade_ = false;
+    arabic_ = false;
+    Object::forget();
+}
+
+float Text::textWidth() const {
+    return arabic_ ? arabicWidth_ : static_cast<float>(number("textWidth"));
+}
+
+float Text::textHeight() const {
+    return arabic_ ? arabicHeight_ : static_cast<float>(number("textHeight"));
+}
+
 void Text::place(const char *html, const Box &box, bool visible) const {
+    ArabicLine line;
+    if (renderArabicHtml(html, shadow_, line)) {
+        arabic_ = true;
+        arabicWidth_ = line.width;
+        arabicHeight_ = line.height;
+        Object::setVisible(false);
+        if (!visible) {
+            if (imageMade_) {
+                image_.hide();
+            }
+            return;
+        }
+        if (!imageMade_) {
+            imageMade_ = parent_ != nullptr && image_.create(*parent_);
+            if (!imageMade_) {
+                return;
+            }
+        }
+        char url[32];
+        TextWriter(url).append("img://0/186938", line.id);
+        image_.show(url, line.id);
+        image_.poll();
+        const float x = line.align == 2   ? box.x + box.width - line.width
+                        : line.align == 1 ? box.x + ((box.width - line.width) * 0.5F)
+                                          : box.x;
+        image_.place({.x = x, .y = box.y, .width = line.width, .height = line.height});
+        return;
+    }
+    arabic_ = false;
+    if (imageMade_) {
+        image_.hide();
+    }
     set("x", box.x);
     set("y", box.y);
     set("width", box.width);
     set("height", box.height);
     set("htmlText", html);
-    setVisible(visible);
+    Object::setVisible(visible);
 }
 
 /* --- Images ---------------------------------------------------------------------------------- */
@@ -349,9 +470,14 @@ void Image::poll() {
 }
 
 /* An empty Loader must not be resized: the width is stored as a scale of the content, so sizing a zero-width one
- * corrupts the transform of the whole menu. */
+ * corrupts the transform of the whole menu. A box without a size would leave a scale of 0, with which the next image
+ * never gets a size. */
 void Image::place(const Box &box) const {
     if (!loaded_) {
+        return;
+    }
+    if (box.width <= 0.0F || box.height <= 0.0F) {
+        hide();
         return;
     }
     loader_.set("x", box.x);
@@ -359,6 +485,16 @@ void Image::place(const Box &box) const {
     loader_.set("width", box.width);
     loader_.set("height", box.height);
     loader_.setVisible(true);
+}
+
+void Image::release() {
+    if (requested_) {
+        loader_.call("unload");
+    }
+    loader_.release();
+    request_.release();
+    requested_ = false;
+    loaded_ = false;
 }
 
 /* The class that the game uses in its own help texts. It begins with the name of a company, which is spelled in
@@ -394,6 +530,12 @@ void ButtonIcon::hide() const {
     if (state_ == State::Made) {
         icon_.setVisible(false);
     }
+}
+
+void ButtonIcon::release() {
+    icon_.release();
+    picture_ = ButtonPicture::None;
+    state_ = State::New;
 }
 
 } // namespace ol::gfx

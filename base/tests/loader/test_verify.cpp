@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstring>
+#include <vector>
 
 using namespace ol;
 using namespace ol::loader;
@@ -55,21 +56,10 @@ TEST(findsAUid) {
 }
 
 TEST(encodesJumps) {
-    CHECK((encodeJump(0x2000, 0x1000) == CallCode{0xe9, 0xfb, 0xef, 0xff, 0xff}));
+    CHECK((encodeJump(0x2000, 0x1000) == JumpCode{0xe9, 0xfb, 0xef, 0xff, 0xff}));
 }
 
-TEST(encodesCalls) {
-    CHECK((encodeCall(0x1000, 0x1005) == CallCode{0xe8, 0, 0, 0, 0}));
-    CHECK((encodeCall(0x2000, 0x1000) == CallCode{0xe8, 0xfb, 0xef, 0xff, 0xff}));
-
-    CallCode code = encodeCall(0x1000, 0x1000);
-    CHECK(isCall(code, 0x1000, 0x1000));
-    CHECK(!isCall(code, 0x1000, 0x1005));
-    code[0] = 0xe9;
-    CHECK(!isCall(code, 0x1000, 0x1000));
-}
-
-TEST(knowsWhatACallCanReach) {
+TEST(knowsWhatAJumpCanReach) {
     CHECK(isReachable(0x400000, 0x401000));
     CHECK(isReachable(0, 0x80000004)); /* the largest distance */
     CHECK(!isReachable(0, 0x80000005));
@@ -104,7 +94,7 @@ TEST(findsAFreePlaceWhereverTheGameIs) {
         {{0x4b40000, 0x13308000}, {0x133c0000, 0x13400000}, {0x127a6c000, 0x127c0c000}}};
     CHECK(isInside(used, 0x4b40000) && isInside(used, 0x133fffff));
     CHECK(!isInside(used, 0x13308000) && !isInside({}, 0x4b40000));
-    CHECK(findFreeRegion(0x4b40000, size, [&](uint64_t at) { return isInside(used, at); }) == 0x18000000);
+    CHECK(findFreeRegion(0x4b40000, size, [&](uint64_t at) { return isInside(used, at); }) == 0x22000000);
     /* Here the game itself covers 0x10000000. */
     const auto low = findFreeRegion(0x6234000, size, nothing);
     CHECK(low.has_value());
@@ -112,7 +102,7 @@ TEST(findsAFreePlaceWhereverTheGameIs) {
     CHECK(!isInImage(0x6234000, *low + size));
     /* A tool that has a page in the middle. */
     const auto other = findFreeRegion(0x6730c000, size, [](uint64_t at) { return at == 0x10100000; });
-    CHECK(other == 0x14000000);
+    CHECK(other == 0x12000000);
     CHECK(!findFreeRegion(0x6730c000, size, [](uint64_t) { return true; }));
     for (uint64_t base = 0x400000; base < 0x80000000; base += 0x1234000) {
         const auto place = findFreeRegion(base, size, nothing);
@@ -122,12 +112,43 @@ TEST(findsAFreePlaceWhereverTheGameIs) {
     }
 }
 
+TEST(noticesThatAnotherToolTookThePlace) {
+    constexpr size_t size = 0xa94000;
+    constexpr uint64_t place = 0x12000000;
+    /* What a tool mapped that came into the game at the same time. */
+    const std::array<MemoryRange, 2> used = {{{0x400000, 0xfc10000}, {0x12384000, 0x12388000}}};
+    CHECK(isAnyUsed(used, place, size));
+    CHECK(!isAnyUsed(used, 0x14000000, size));
+    CHECK(!isAnyUsed(used, 0x12388000, size) && !isAnyUsed(used, 0x12384000 - size, size));
+    CHECK(isAnyUsed(used, 0x12387fff, 1) && !isAnyUsed({}, place, size));
+}
+
+TEST(leavesTheRoomBehindTheGameToOthers) {
+    constexpr size_t size = 0xac8000;
+    constexpr uint64_t base = 0x400000;
+    /* A program that runs mods, before it has mapped all of its pages from 0xfb30000 to 0x1abb4000. */
+    const std::array<MemoryRange, 2> used = {{{base, 0xf92c000}, {0xfb30000, 0x19974000}}};
+    const auto place = chooseRegion(base, size, used);
+    CHECK(place.has_value() && *place >= 0x1abb4000);
+}
+
+TEST(hasRoomForManyMenusInOneRunOfTheGame) {
+    constexpr size_t size = 0xa00000;
+    constexpr uint64_t base = 0x400000;
+    std::vector<MemoryRange> menus;
+    const auto isUsed = [&](uint64_t address) { return isInside(menus, address); };
+    while (const auto place = findFreeRegion(base, size, isUsed)) {
+        menus.push_back({*place, *place + size});
+    }
+    CHECK(menus.size() == 49);
+}
+
 TEST(takesTheUsualPlaceWhenTheMemoryIsNotKnown) {
     constexpr size_t size = 0x33d000;
     constexpr uint64_t base = 0x400000;
     CHECK(chooseRegion(base, size, {}) == usualRegion);
     const std::array<MemoryRange, 1> withoutGame = {{{0x10000000, 0x20000000}}};
     CHECK(chooseRegion(base, size, withoutGame) == usualRegion);
-    const std::array<MemoryRange, 2> all = {{{base, 0xec80000}, {0x14000000, 0x14004000}}};
-    CHECK(chooseRegion(base, size, all) == 0x18000000);
+    const std::array<MemoryRange, 2> all = {{{base, 0xec80000}, {0x1e000000, 0x1e004000}}};
+    CHECK(chooseRegion(base, size, all) == 0x20000000);
 }

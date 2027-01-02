@@ -10,8 +10,10 @@
 #include <cstdio>
 #include <cstring>
 #include <string_view>
+#include <utility>
 
 #include <dirent.h>
+#include <sys/stat.h>
 
 namespace ol::loader {
 
@@ -125,9 +127,9 @@ class WaveDecoder final : public SongDecoder {
     [[nodiscard]] bool isSupported() const {
         constexpr uint32_t slowest = 8000;
         constexpr uint32_t fastest = 384000;
-        const bool isWhole =
-            format_.kind == Kind::Whole && (format_.bits == 16 || format_.bits == 24 || format_.bits == 32);
-        const bool isFloat = format_.kind == Kind::Float && format_.bits == 32;
+        const bool isWhole = format_.kind == Kind::Whole &&
+                             (format_.bits == 8 || format_.bits == 16 || format_.bits == 24 || format_.bits == 32);
+        const bool isFloat = format_.kind == Kind::Float && (format_.bits == 32 || format_.bits == 64);
         return (isWhole || isFloat) && format_.channels > 0 && format_.rate >= slowest && format_.rate <= fastest &&
                format_.frameSize == format_.channels * sampleSize();
     }
@@ -135,9 +137,17 @@ class WaveDecoder final : public SongDecoder {
     [[nodiscard]] float sampleAt(const uint8_t *bytes) const {
         constexpr float loudest = 2147483648.0F;
         if (format_.kind == Kind::Float) {
+            if (format_.bits == 64) {
+                double sample = 0.0;
+                std::memcpy(&sample, bytes, sizeof sample);
+                return static_cast<float>(sample);
+            }
             float sample = 0.0F;
             std::memcpy(&sample, bytes, sizeof sample);
             return sample;
+        }
+        if (format_.bits == 8) {
+            return (static_cast<float>(bytes[0]) - 128.0F) / 128.0F; /* 8-bit WAV is unsigned */
         }
         /* The highest bytes of the number. The file has the lowest one first. */
         uint32_t number = 0;
@@ -161,9 +171,11 @@ struct FileKind {
 
 constexpr FileKind kinds[] = {
     {.ending = ".wav", .open = WaveDecoder::open},
+    {.ending = ".wave", .open = WaveDecoder::open},
     {.ending = ".mp3", .open = openMp3},
     {.ending = ".flac", .open = openFlac},
     {.ending = ".ogg", .open = openVorbis},
+    {.ending = ".m4a", .open = openM4a},
 };
 
 bool isSameLetter(char a, char b) {
@@ -249,12 +261,60 @@ uint32_t Song::seconds() const {
     return static_cast<uint32_t>(decoder_->size() / decoder_->rate());
 }
 
+namespace {
+
+/* Album folders under a station's folder: Album/song and Album/Disc/song are listed, deeper
+ * is not, so a folder that points back at itself cannot be walked forever. */
+constexpr int32_t mostAlbumDepth = 2;
+
+void songsUnder(const std::string &folder, const std::string &prefix, int32_t depth,
+                std::vector<std::string> &names) {
+    DIR *const directory = opendir(folder.c_str());
+    if (!directory) {
+        return;
+    }
+    while (const dirent *const entry = readdir(directory)) {
+        const std::string name = entry->d_name;
+        if (name.starts_with('.')) {
+            continue;
+        }
+        const std::string path = folder + "/" + name;
+        struct stat status = {};
+        if (stat(path.c_str(), &status) != 0) {
+            continue;
+        }
+        if (S_ISDIR(status.st_mode)) {
+            if (depth < mostAlbumDepth) {
+                songsUnder(path, prefix + name + "/", depth + 1, names);
+            }
+        } else if (kindOf(name)) {
+            names.push_back(prefix + name);
+        }
+    }
+    closedir(directory);
+}
+
+} // namespace
+
 std::vector<std::string> songsIn(const std::string &folder) {
+    std::vector<std::string> names;
+    songsUnder(folder, "", 0, names);
+    std::ranges::sort(names, [](const std::string &a, const std::string &b) {
+        return std::ranges::lexicographical_compare(a, b, [](char x, char y) {
+            return std::tolower(static_cast<uint8_t>(x)) < std::tolower(static_cast<uint8_t>(y));
+        });
+    });
+    return names;
+}
+
+std::vector<std::string> songsDirectlyIn(const std::string &folder) {
     std::vector<std::string> names;
     if (DIR *const directory = opendir(folder.c_str())) {
         while (const dirent *const entry = readdir(directory)) {
             const std::string name = entry->d_name;
-            if (!name.starts_with('.') && kindOf(name)) {
+            struct stat status = {};
+            if (!name.starts_with('.') && kindOf(name) &&
+                stat((folder + "/" + name).c_str(), &status) == 0 && S_ISREG(status.st_mode)) {
                 names.push_back(name);
             }
         }
@@ -266,6 +326,22 @@ std::vector<std::string> songsIn(const std::string &folder) {
         });
     });
     return names;
+}
+
+bool hasSongsDirectlyIn(const std::string &folder) {
+    bool has = false;
+    if (DIR *const directory = opendir(folder.c_str())) {
+        while (const dirent *const entry = readdir(directory)) {
+            const std::string name = entry->d_name;
+            struct stat status = {};
+            if (!name.starts_with('.') && kindOf(name) &&
+                stat((folder + "/" + name).c_str(), &status) == 0 && S_ISREG(status.st_mode)) {
+                has = true;
+            }
+        }
+        closedir(directory);
+    }
+    return has;
 }
 
 } // namespace ol::loader

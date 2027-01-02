@@ -19,11 +19,14 @@ class FakeMovie;
 
 namespace test {
 
-/* Starts over with the given text in settings.ini, and runs until the menu can be shown. */
-void start(const char *settings = nullptr);
+/* Starts over with the given text in settings.ini and themes of the player, and runs until the menu can be shown. */
+/* A theme of the player that looks like the first one. */
+OwnTheme ownTheme(const char *name);
+
+void start(const char *settings = nullptr, List<const OwnTheme> themes = {});
 
 /* The same without a HUD, for tests that render one themselves. */
-void startWithoutHud(const char *settings = nullptr);
+void startWithoutHud(const char *settings = nullptr, List<const OwnTheme> themes = {});
 
 /* One game frame: the controller, the tick, then the render of the HUD. Returns the buttons hidden
  * from the game. */
@@ -48,11 +51,19 @@ bool select(const char *label);
 /* Moves to the row and presses Cross. */
 bool choose(const char *label);
 
+/* The color that the selected row shows a sample of, or noColor. */
+uint32_t selectedSample();
+
+/* Whether a row with this label is in sight, on the page or beside it, and has a dot. */
+bool hasDot(const char *label);
+
 /* Whether the last frame had this text. */
 bool shows(const char *text);
 
 /* What the game and the console know. Tests change it as they like. */
-struct State {
+/* Aligned as a person in the game is: the game keeps marks in the lowest bits of the
+ * pointer to one, and code that reads it back masks them off (fast swim). */
+struct alignas(16) State {
     Host host = {}; /* what the core was started with */
 
     int32_t frameIndex = 0;
@@ -60,6 +71,7 @@ struct State {
     int32_t cpuTemperature = 0;
     int32_t chipTemperature = 0;
     int32_t fanSpeed = 0;
+    int32_t newestVersion = 0;
     void *player = nullptr;
     int32_t loading = 0;
     int32_t focus = 0;
@@ -74,8 +86,13 @@ struct State {
     int32_t helpCalls = 0;
     void (*onHelp)() = nullptr;
 
+    std::string message; /* the last one for the player, in that box or in ours */
+    std::string notice;  /* what is in ours now */
+
+    Stick leftStick;
     Stick rightStick; /* as the player holds it */
     Stick seenStick;  /* what the game got to see of it in the last frame */
+    Stick seenLeftStick;
 
     FakeMovie *hud = nullptr;
     bool isHudVisible = false; /* while false, frames pass without a render of the HUD */
@@ -96,7 +113,7 @@ inline void put(ValueId id, uint64_t value) {
     game.host.offsets[id.index] = value;
 }
 
-/* Makes a list known, for a menu item that needs all of it. What has no place yet is a function that does nothing. */
+/* Makes a list known, for a menu item that needs all of it. What has no place yet is a function that returns 0. */
 void putRest(const OffsetId *needs);
 
 /* As in a game version that does not have it. */
